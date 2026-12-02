@@ -354,7 +354,7 @@ mod tests {
     #[test]
     fn constants_match_spec() {
         assert_eq!(ALL_BLEND_MODES.len(), 25);
-        assert_eq!(ALL_BRUSH_SETS.len(), 17);
+        assert_eq!(ALL_BRUSH_SETS.len(), 18);
         assert_eq!(MAX_FLIPBOOK_FRAMES, 1000);
     }
 

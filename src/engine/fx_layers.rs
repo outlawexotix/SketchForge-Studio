@@ -2,7 +2,8 @@ use std::f32::consts::PI;
 
 use crate::engine::blend_modes::{composite_buffer_over, CompositeOptions};
 use crate::types::{
-    BlendMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, ParticlePreset, PixelBuffer,
+    BlendMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, OutlineMode, ParticlePreset,
+    PixelBuffer,
 };
 
 #[inline]
@@ -64,7 +65,27 @@ pub fn render_fx_layer(
             thickness,
             color,
             overlay_original,
-        } => render_extract_outline(source_below, *threshold, *thickness, *color, *overlay_original),
+            mode,
+            detail,
+            smoothing,
+            black_point,
+            black_softness,
+            contrast,
+            invert_tones,
+        } => render_extract_outline(
+            source_below,
+            *threshold,
+            *thickness,
+            *color,
+            *overlay_original,
+            *mode,
+            *detail,
+            *smoothing,
+            *black_point,
+            *black_softness,
+            *contrast,
+            *invert_tones,
+        ),
         FxLayerData::Glow {
             radius,
             intensity,
@@ -211,34 +232,138 @@ fn sample_bilinear(buf: &PixelBuffer, fx: f32, fy: f32) -> [f32; 4] {
     [r, g, b, a]
 }
 
+fn gaussian_blur_scalar_f32(src: &[f32], w: usize, h: usize, radius: f32) -> Vec<f32> {
+    if w == 0 || h == 0 || radius <= 0.05 {
+        return src.to_vec();
+    }
+    let kernel = build_gaussian_kernel(radius);
+    let half = (kernel.len() / 2) as i32;
+
+    let mut tmp = vec![0.0_f32; w * h];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let mut acc = 0.0_f32;
+            for (ki, &kw) in kernel.iter().enumerate() {
+                let sx = (x as i32 + ki as i32 - half).clamp(0, w as i32 - 1) as usize;
+                acc += src[row + sx] * kw;
+            }
+            tmp[row + x] = acc;
+        }
+    }
+
+    let mut out = vec![0.0_f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0_f32;
+            for (ki, &kw) in kernel.iter().enumerate() {
+                let sy = (y as i32 + ki as i32 - half).clamp(0, h as i32 - 1) as usize;
+                acc += tmp[sy * w + x] * kw;
+            }
+            out[y * w + x] = acc;
+        }
+    }
+    out
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if (edge1 - edge0).abs() < 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_extract_outline(
     src: &PixelBuffer,
     threshold: f32,
     thickness: f32,
     color: ColorRgba,
     overlay_original: bool,
+    mode: OutlineMode,
+    detail: f32,
+    smoothing: f32,
+    black_point: f32,
+    black_softness: f32,
+    contrast: f32,
+    invert_tones: bool,
 ) -> PixelBuffer {
     let w = src.width as usize;
     let h = src.height as usize;
-    let thresh = threshold.clamp(0.0, 1.0);
+    let thresh = threshold.clamp(0.01, 0.98);
+    let detail_k = detail.clamp(0.0, 2.5);
+    let smooth_r = smoothing.clamp(0.0, 6.0);
+    let bp = black_point.clamp(0.0, 0.90);
+    let bsoft = black_softness.clamp(0.02, 0.65);
+    let contrast_k = contrast.clamp(0.4, 5.0);
 
     let mut r_grid = vec![0.0_f32; w * h];
     let mut g_grid = vec![0.0_f32; w * h];
     let mut b_grid = vec![0.0_f32; w * h];
-    let mut lum_grid = vec![0.0_f32; w * h];
+    let mut raw_lum = vec![0.0_f32; w * h];
     let mut alpha_grid = vec![0.0_f32; w * h];
+
     for y in 0..h {
         for x in 0..w {
             let px = src.get_pixel(x as i32, y as i32);
             let a = px.a as f32 / 255.0;
             let idx = y * w + x;
-            r_grid[idx] = (px.r as f32 / 255.0) * a;
-            g_grid[idx] = (px.g as f32 / 255.0) * a;
-            b_grid[idx] = (px.b as f32 / 255.0) * a;
-            lum_grid[idx] = luma(px) * a;
+            let mut rv = px.r as f32 / 255.0;
+            let mut gv = px.g as f32 / 255.0;
+            let mut bv = px.b as f32 / 255.0;
+            let mut lv = luma(px);
+            if invert_tones {
+                rv = 1.0 - rv;
+                gv = 1.0 - gv;
+                bv = 1.0 - bv;
+                lv = 1.0 - lv;
+            }
+            // Composite transparent pixels over white for clean luminance tone math
+            raw_lum[idx] = lv * a + (1.0 - a);
+            r_grid[idx] = rv * a;
+            g_grid[idx] = gv * a;
+            b_grid[idx] = bv * a;
             alpha_grid[idx] = a;
         }
     }
+
+    // Optional pre-denoise smoothing before edge extraction
+    let lum_smooth = if smooth_r > 0.05 {
+        gaussian_blur_scalar_f32(&raw_lum, w, h, smooth_r)
+    } else {
+        raw_lum.clone()
+    };
+
+    // For Scharr/Hybrid modes, also lightly smooth RGB when smoothing is elevated
+    let (r_use, g_use, b_use) = if smooth_r > 0.35
+        && matches!(mode, OutlineMode::HybridInk | OutlineMode::SobelEdges)
+    {
+        let rgb_r = smooth_r * 0.75;
+        (
+            gaussian_blur_scalar_f32(&r_grid, w, h, rgb_r),
+            gaussian_blur_scalar_f32(&g_grid, w, h, rgb_r),
+            gaussian_blur_scalar_f32(&b_grid, w, h, rgb_r),
+        )
+    } else {
+        (r_grid, g_grid, b_grid)
+    };
+
+    // Multi-scale Gaussian buffers for XDoG / Adaptive / Hybrid fine line definition
+    let dog_wide = if matches!(
+        mode,
+        OutlineMode::HybridInk | OutlineMode::DifferenceOfGaussians | OutlineMode::AdaptiveInk
+    ) {
+        let fine_r = (smooth_r.max(0.6) + 0.4).min(4.0);
+        let wide_r = match mode {
+            OutlineMode::AdaptiveInk => (fine_r * 3.5).clamp(2.5, 14.0),
+            _ => (fine_r * 2.1).clamp(1.6, 9.0),
+        };
+        Some(gaussian_blur_scalar_f32(&lum_smooth, w, h, wide_r))
+    } else {
+        None
+    };
 
     let sample = |grid: &[f32], x: i32, y: i32| -> f32 {
         let cx = x.clamp(0, w as i32 - 1) as usize;
@@ -246,41 +371,114 @@ fn render_extract_outline(
         grid[cy * w + cx]
     };
 
+    let scharr = |grid: &[f32], x: i32, y: i32| -> f32 {
+        let tl = sample(grid, x - 1, y - 1);
+        let tc = sample(grid, x, y - 1);
+        let tr = sample(grid, x + 1, y - 1);
+        let ml = sample(grid, x - 1, y);
+        let mr = sample(grid, x + 1, y);
+        let bl = sample(grid, x - 1, y + 1);
+        let bc = sample(grid, x, y + 1);
+        let br = sample(grid, x + 1, y + 1);
+
+        // Scharr 3x3 (3, 10, 3) has superior rotational symmetry & crisp diagonal line definition
+        let gx = -3.0 * tl + 3.0 * tr - 10.0 * ml + 10.0 * mr - 3.0 * bl + 3.0 * br;
+        let gy = -3.0 * tl - 10.0 * tc - 3.0 * tr + 3.0 * bl + 10.0 * bc + 3.0 * br;
+        (gx * gx + gy * gy).sqrt() * (1.0 / 16.0)
+    };
+
     let mut edges = vec![0.0_f32; w * h];
+    let gain = ((1.0 - thresh) * 0.34).max(0.04);
+
     for y in 0..h as i32 {
         for x in 0..w as i32 {
-            let sobel = |grid: &[f32]| -> f32 {
-                let tl = sample(grid, x - 1, y - 1);
-                let tc = sample(grid, x, y - 1);
-                let tr = sample(grid, x + 1, y - 1);
-                let ml = sample(grid, x - 1, y);
-                let mr = sample(grid, x + 1, y);
-                let bl = sample(grid, x - 1, y + 1);
-                let bc = sample(grid, x, y + 1);
-                let br = sample(grid, x + 1, y + 1);
+            let idx = (y as usize) * w + (x as usize);
+            let a = alpha_grid[idx];
 
-                let gx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
-                let gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
-                (gx * gx + gy * gy).sqrt() * 0.25
+            // 1. Edge / ridge strength according to selected mode
+            let line_val = match mode {
+                OutlineMode::SobelEdges => {
+                    let mag = scharr(&lum_smooth, x, y)
+                        .max(scharr(&r_use, x, y))
+                        .max(scharr(&g_use, x, y))
+                        .max(scharr(&b_use, x, y))
+                        .max(scharr(&alpha_grid, x, y));
+                    let boosted = mag * (0.75 + 0.5 * detail_k);
+                    if boosted >= thresh {
+                        ((boosted - thresh) / gain).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+                OutlineMode::DifferenceOfGaussians => {
+                    let wide = dog_wide.as_ref().map(|b| b[idx]).unwrap_or(lum_smooth[idx]);
+                    // Dark ridges have lum_smooth < wide; alpha edge catches transparent silhouettes
+                    let dog = ((wide - lum_smooth[idx]) * (2.6 + 2.4 * detail_k)).max(0.0);
+                    let alpha_edge = scharr(&alpha_grid, x, y);
+                    let combined = dog.max(alpha_edge);
+                    if combined >= thresh * 0.65 {
+                        ((combined - thresh * 0.65) / (gain * 0.85)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+                OutlineMode::AdaptiveInk => {
+                    let local_mean = dog_wide.as_ref().map(|b| b[idx]).unwrap_or(lum_smooth[idx]);
+                    let deficit = ((local_mean - lum_smooth[idx]) * (2.0 + 1.8 * detail_k)).max(0.0);
+                    let alpha_edge = scharr(&alpha_grid, x, y);
+                    let combined = deficit.max(alpha_edge);
+                    let t = thresh * 0.55;
+                    if combined >= t {
+                        ((combined - t) / (gain * 0.75)).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
+                OutlineMode::HybridInk => {
+                    let grad = scharr(&lum_smooth, x, y)
+                        .max(scharr(&r_use, x, y))
+                        .max(scharr(&g_use, x, y))
+                        .max(scharr(&b_use, x, y))
+                        .max(scharr(&alpha_grid, x, y));
+                    let wide = dog_wide.as_ref().map(|b| b[idx]).unwrap_or(lum_smooth[idx]);
+                    let ridge = ((wide - lum_smooth[idx]) * (2.4 + 2.2 * detail_k)).max(0.0);
+                    let combined = (grad * (0.85 + 0.35 * detail_k)).max(ridge);
+                    if combined >= thresh {
+                        ((combined - thresh) / gain).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                }
             };
 
-            let mag = sobel(&lum_grid)
-                .max(sobel(&r_grid))
-                .max(sobel(&g_grid))
-                .max(sobel(&b_grid))
-                .max(sobel(&alpha_grid));
-            if mag >= thresh {
-                let gain = ((1.0 - thresh) * 0.35).max(0.05);
-                let norm = ((mag - thresh) / gain).clamp(0.0, 1.0);
-                edges[(y as usize) * w + (x as usize)] = norm;
-            }
+            // 2. Mid-Range Blacks / Shadow Ink Fill (opaque pixels darker than black_point)
+            let shadow_ink = if bp > 0.005 && a > 0.05 {
+                let low = (bp - bsoft * 0.45).max(0.0);
+                let high = (bp + bsoft * 0.85).min(1.0);
+                // Invert smoothstep: darker luma -> stronger ink
+                (1.0 - smoothstep(low, high, lum_smooth[idx])) * a
+            } else {
+                0.0
+            };
+
+            // Combine line definition + mid-range blacks, then apply crispness contrast curve
+            let raw_ink = line_val.max(shadow_ink);
+            let crisp = if raw_ink > 0.001 {
+                // S-curve / contrast boost anchored around mid-alpha 0.38 so fine lines darken cleanly
+                let centered = ((raw_ink - 0.38) * contrast_k + 0.38).clamp(0.0, 1.0);
+                // Preserve very strong blacks and smooth ramp
+                centered.powf((1.25 / contrast_k).clamp(0.35, 1.5))
+            } else {
+                0.0
+            };
+            edges[idx] = crisp;
         }
     }
 
-    // Morphological dilation for thickness > 1.0
-    let dilate_r = ((thickness - 1.0).max(0.0) * 0.5).ceil() as i32;
-    let final_edges = if dilate_r > 0 {
+    // Morphological dilation for thickness > 1.0, or gentle 4-neighbor thinning for thickness < 1.0
+    let final_edges = if thickness > 1.05 {
         let r_f = (thickness - 1.0).max(0.0) * 0.5;
+        let dilate_r = r_f.ceil() as i32;
         let r2 = r_f * r_f;
         let mut dilated = vec![0.0_f32; w * h];
         for y in 0..h as i32 {
@@ -299,6 +497,20 @@ fn render_extract_outline(
             }
         }
         dilated
+    } else if thickness < 0.95 {
+        let blend = (1.0 - thickness).clamp(0.0, 0.5) * 2.0;
+        let mut thinned = vec![0.0_f32; w * h];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let c = sample(&edges, x, y);
+                let min_n = sample(&edges, x - 1, y)
+                    .min(sample(&edges, x + 1, y))
+                    .min(sample(&edges, x, y - 1))
+                    .min(sample(&edges, x, y + 1));
+                thinned[(y as usize) * w + (x as usize)] = c * (1.0 - blend) + min_n * blend;
+            }
+        }
+        thinned
     } else {
         edges
     };
@@ -972,6 +1184,13 @@ mod tests {
             thickness: 1.0,
             color: ColorRgba::rgb(255, 0, 0),
             overlay_original: false,
+            mode: OutlineMode::SobelEdges,
+            detail: 1.0,
+            smoothing: 0.0,
+            black_point: 0.0,
+            black_softness: 0.15,
+            contrast: 1.5,
+            invert_tones: false,
         };
         let out = render_fx_layer(&src, &fx, 0);
         // Border of box at x=6, y=12 should be outlined in red
@@ -979,6 +1198,35 @@ mod tests {
         assert!(edge_px.a > 100 && edge_px.r == 255);
         // Deep interior at (12, 12) and far exterior at (1, 1) should be transparent
         assert_eq!(out.get_pixel(12, 12).a, 0);
+        assert_eq!(out.get_pixel(1, 1).a, 0);
+    }
+
+    #[test]
+    fn extract_outline_midrange_blacks_and_hybrid_modes_fill_dark_tones() {
+        let mut src = PixelBuffer::new_filled(32, 32, ColorRgba::WHITE);
+        // Paint a dark mid-range gray block (luma ~0.18) in the center
+        for y in 8..24 {
+            for x in 8..24 {
+                src.set_pixel(x, y, ColorRgba::rgb(46, 46, 46));
+            }
+        }
+        let fx = FxLayerData::ExtractOutline {
+            threshold: 0.12,
+            thickness: 1.2,
+            color: ColorRgba::BLACK,
+            overlay_original: false,
+            mode: OutlineMode::HybridInk,
+            detail: 1.2,
+            smoothing: 0.5,
+            black_point: 0.30,
+            black_softness: 0.12,
+            contrast: 1.8,
+            invert_tones: false,
+        };
+        let out = render_fx_layer(&src, &fx, 0);
+        // Center of dark mid-tone block should be filled with solid black ink, not hollow
+        assert!(out.get_pixel(16, 16).a > 180);
+        // Bright white paper outside should remain clean/transparent
         assert_eq!(out.get_pixel(1, 1).a, 0);
     }
 

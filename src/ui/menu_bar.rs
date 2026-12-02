@@ -285,6 +285,25 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.add_raster_layer(None);
                         ui.close_menu();
                     }
+                    ui.menu_button("New Blending Layer", |ui| {
+                        for (label, mode, opacity) in [
+                            ("Multiply (Shadow)", crate::types::BlendMode::Multiply, 0.85),
+                            ("Darken", crate::types::BlendMode::Darken, 0.85),
+                            ("Color Burn (Deep Shadow)", crate::types::BlendMode::ColorBurn, 0.75),
+                            ("Glow (Luminous)", crate::types::BlendMode::Glow, 0.90),
+                            ("Add (Linear Dodge)", crate::types::BlendMode::Add, 0.85),
+                            ("Screen (Highlight)", crate::types::BlendMode::Screen, 0.85),
+                            ("Color Dodge (Specular)", crate::types::BlendMode::ColorDodge, 0.75),
+                            ("Overlay (Contrast)", crate::types::BlendMode::Overlay, 0.75),
+                            ("Soft Light", crate::types::BlendMode::SoftLight, 0.80),
+                            ("Color (Tint / Recolor)", crate::types::BlendMode::Color, 0.85),
+                        ] {
+                            if ui.button(label).clicked() {
+                                state.add_blending_layer(Some(label), mode, opacity, false);
+                                ui.close_menu();
+                            }
+                        }
+                    });
                     if ui.button("New Layer Group").clicked() {
                         state.add_layer_group(None);
                         ui.close_menu();

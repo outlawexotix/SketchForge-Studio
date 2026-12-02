@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn registry_counts_and_display_names() {
         assert_eq!(ALL_BLEND_MODES.len(), 25);
-        assert_eq!(ALL_BRUSH_SETS.len(), 17);
+        assert_eq!(ALL_BRUSH_SETS.len(), 18);
         assert_eq!(MAX_FLIPBOOK_FRAMES, 1000);
         for mode in ALL_BLEND_MODES {
             assert!(!mode.display_name().is_empty());

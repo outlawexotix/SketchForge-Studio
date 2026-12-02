@@ -475,6 +475,38 @@ pub fn factory_brushes() -> Vec<BrushPreset> {
         BrushSpec::new("marker-alcohol-blender", "Alcohol Blender Marker", BS::Markers, BT::Colorless)
             .size(24.0).opacity(0.6).hardness(0.55).spacing(0.10)
             .smudge(0.58),
+
+        // 18. Special FX (10 brushes: Glow, Darken, Multiply, Burn, Dodge, Lighten, Overlay, Colorize, Starlight)
+        BrushSpec::new("sfx-neon-glow", "Neon Glow Brush", BS::SpecialFx, BT::Glow)
+            .size(26.0).opacity(0.9).hardness(0.28).spacing(0.08)
+            .glow(1.85, BM::Glow),
+        BrushSpec::new("sfx-soft-aura", "Soft Aura Glow", BS::SpecialFx, BT::Glow)
+            .size(56.0).opacity(0.55).hardness(0.08).spacing(0.10)
+            .glow(1.25, BM::Screen),
+        BrushSpec::new("sfx-sparkle-starlight", "Sparkle Starlight", BS::SpecialFx, BT::Glow)
+            .size(22.0).opacity(0.95).hardness(0.45).spacing(0.45)
+            .scatter(1.55).jitter(0.72, 0.35, 1.0).glow(1.95, BM::Add),
+        BrushSpec::new("sfx-darken", "Darken Brush", BS::SpecialFx, BT::Standard)
+            .size(40.0).opacity(0.55).hardness(0.22).spacing(0.10)
+            .pressure(true, true).blend(BM::Darken),
+        BrushSpec::new("sfx-shadow-multiply", "Shadow Multiply", BS::SpecialFx, BT::Standard)
+            .size(46.0).opacity(0.42).hardness(0.18).spacing(0.10)
+            .pressure(true, true).blend(BM::Multiply),
+        BrushSpec::new("sfx-color-burn", "Color Burn Shader", BS::SpecialFx, BT::Standard)
+            .size(38.0).opacity(0.38).hardness(0.20).spacing(0.10)
+            .pressure(true, true).blend(BM::ColorBurn),
+        BrushSpec::new("sfx-highlight-dodge", "Highlight Dodge", BS::SpecialFx, BT::Glow)
+            .size(34.0).opacity(0.45).hardness(0.20).spacing(0.10)
+            .pressure(true, true).glow(0.85, BM::ColorDodge),
+        BrushSpec::new("sfx-lighten-mist", "Lighten Mist", BS::SpecialFx, BT::Standard)
+            .size(48.0).opacity(0.42).hardness(0.15).spacing(0.10)
+            .pressure(true, true).blend(BM::Lighten),
+        BrushSpec::new("sfx-overlay-contrast", "Overlay Contrast", BS::SpecialFx, BT::Standard)
+            .size(44.0).opacity(0.38).hardness(0.20).spacing(0.10)
+            .pressure(true, true).blend(BM::Overlay),
+        BrushSpec::new("sfx-colorize-tint", "Colorize Tint", BS::SpecialFx, BT::Standard)
+            .size(44.0).opacity(0.65).hardness(0.25).spacing(0.10)
+            .pressure(true, true).blend(BM::Color),
     ];
 
     specs.into_iter().map(BrushSpec::build).collect()
@@ -725,7 +757,7 @@ mod tests {
             }
         }
 
-        assert_eq!(per_set.len(), 17);
+        assert_eq!(per_set.len(), ALL_BRUSH_SETS.len());
         for set in ALL_BRUSH_SETS {
             let count = per_set.get(&set).copied().unwrap_or(0);
             assert!(

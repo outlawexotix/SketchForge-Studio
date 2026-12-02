@@ -860,7 +860,27 @@ fn stamp_single_dab(
                 continue;
             }
 
-            let blended = blend_pixel_rgb(blend_mode, [dst.r, dst.g, dst.b], src_u8);
+            let mut px_color_f = effective_color;
+            let mut px_src_u8 = src_u8;
+            if brush.base_type == BrushBaseType::Glow || brush.glow_intensity > 0.15 {
+                let gi = brush.glow_intensity.clamp(0.0, 2.5);
+                // Hot luminous white-tinted core in center of dab, vibrant colored bloom on halo
+                let core = ((m - 0.58) / 0.42).clamp(0.0, 1.0).powf(1.35) * (gi * 0.42).clamp(0.0, 0.85);
+                if core > 1e-4 {
+                    px_color_f = [
+                        (px_color_f[0] + (1.0 - px_color_f[0]) * core).clamp(0.0, 1.0),
+                        (px_color_f[1] + (1.0 - px_color_f[1]) * core).clamp(0.0, 1.0),
+                        (px_color_f[2] + (1.0 - px_color_f[2]) * core).clamp(0.0, 1.0),
+                    ];
+                    px_src_u8 = [
+                        to_u8(px_color_f[0]),
+                        to_u8(px_color_f[1]),
+                        to_u8(px_color_f[2]),
+                    ];
+                }
+            }
+
+            let blended = blend_pixel_rgb(blend_mode, [dst.r, dst.g, dst.b], px_src_u8);
             let sb = [
                 blended[0] as f32 / 255.0,
                 blended[1] as f32 / 255.0,
@@ -888,9 +908,9 @@ fn stamp_single_dab(
                     continue;
                 }
                 let cs_eff = [
-                    (1.0 - dst_a) * effective_color[0] + dst_a * sb[0],
-                    (1.0 - dst_a) * effective_color[1] + dst_a * sb[1],
-                    (1.0 - dst_a) * effective_color[2] + dst_a * sb[2],
+                    (1.0 - dst_a) * px_color_f[0] + dst_a * sb[0],
+                    (1.0 - dst_a) * px_color_f[1] + dst_a * sb[1],
+                    (1.0 - dst_a) * px_color_f[2] + dst_a * sb[2],
                 ];
                 let d_w = dst_a * (1.0 - eff_a);
                 let out_r = to_u8((eff_a * cs_eff[0] + d_w * d_raw[0]) / out_a);

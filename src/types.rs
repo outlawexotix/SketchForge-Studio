@@ -220,9 +220,10 @@ pub enum BrushSetName {
     FineArt,
     HalfTone,
     Markers,
+    SpecialFx,
 }
 
-pub const ALL_BRUSH_SETS: [BrushSetName; 17] = [
+pub const ALL_BRUSH_SETS: [BrushSetName; 18] = [
     BrushSetName::Basic,
     BrushSetName::Classic,
     BrushSetName::TextureEssentials,
@@ -240,6 +241,7 @@ pub const ALL_BRUSH_SETS: [BrushSetName; 17] = [
     BrushSetName::FineArt,
     BrushSetName::HalfTone,
     BrushSetName::Markers,
+    BrushSetName::SpecialFx,
 ];
 
 impl BrushSetName {
@@ -262,6 +264,7 @@ impl BrushSetName {
             BrushSetName::FineArt => "Fine Art",
             BrushSetName::HalfTone => "HalfTone",
             BrushSetName::Markers => "Markers",
+            BrushSetName::SpecialFx => "Special FX",
         }
     }
 }
@@ -432,6 +435,49 @@ pub enum BlurMode {
     Radial,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum OutlineMode {
+    #[default]
+    HybridInk,
+    DifferenceOfGaussians,
+    AdaptiveInk,
+    SobelEdges,
+}
+
+impl OutlineMode {
+    pub const ALL: [Self; 4] = [
+        Self::HybridInk,
+        Self::DifferenceOfGaussians,
+        Self::AdaptiveInk,
+        Self::SobelEdges,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::HybridInk => "Hybrid Ink (Best)",
+            Self::DifferenceOfGaussians => "XDoG (Fine Line Art)",
+            Self::AdaptiveInk => "Adaptive Ink (Comic)",
+            Self::SobelEdges => "Scharr / Sobel Edges",
+        }
+    }
+}
+
+fn default_outline_detail() -> f32 {
+    1.15
+}
+fn default_outline_smoothing() -> f32 {
+    0.75
+}
+fn default_outline_black_point() -> f32 {
+    0.24
+}
+fn default_outline_black_softness() -> f32 {
+    0.16
+}
+fn default_outline_contrast() -> f32 {
+    1.65
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FxLayerData {
     ExtractOutline {
@@ -439,6 +485,20 @@ pub enum FxLayerData {
         thickness: f32,
         color: ColorRgba,
         overlay_original: bool,
+        #[serde(default)]
+        mode: OutlineMode,
+        #[serde(default = "default_outline_detail")]
+        detail: f32,
+        #[serde(default = "default_outline_smoothing")]
+        smoothing: f32,
+        #[serde(default = "default_outline_black_point")]
+        black_point: f32,
+        #[serde(default = "default_outline_black_softness")]
+        black_softness: f32,
+        #[serde(default = "default_outline_contrast")]
+        contrast: f32,
+        #[serde(default)]
+        invert_tones: bool,
     },
     Glow {
         radius: f32,
@@ -514,10 +574,17 @@ impl FxLayerData {
     pub fn default_for(kind: FxKind) -> Self {
         match kind {
             FxKind::ExtractOutline => FxLayerData::ExtractOutline {
-                threshold: 0.10,
-                thickness: 2.0,
+                threshold: 0.12,
+                thickness: 1.5,
                 color: ColorRgba::BLACK,
                 overlay_original: false,
+                mode: OutlineMode::HybridInk,
+                detail: default_outline_detail(),
+                smoothing: default_outline_smoothing(),
+                black_point: default_outline_black_point(),
+                black_softness: default_outline_black_softness(),
+                contrast: default_outline_contrast(),
+                invert_tones: false,
             },
             FxKind::Glow => FxLayerData::Glow {
                 radius: 8.0,

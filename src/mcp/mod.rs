@@ -1537,12 +1537,19 @@ fn build_fx_data(kind: FxKind, p: &Value) -> Result<FxLayerData, String> {
             thickness,
             color,
             overlay_original,
+            mode,
+            detail,
+            smoothing,
+            black_point,
+            black_softness,
+            contrast,
+            invert_tones,
         } => {
             if let Some(v) = p.get("threshold").and_then(Value::as_f64) {
                 *threshold = (v as f32).clamp(0.01, 1.0);
             }
             if let Some(v) = p.get("thickness").and_then(Value::as_f64) {
-                *thickness = (v as f32).clamp(1.0, 20.0);
+                *thickness = (v as f32).clamp(0.5, 20.0);
             }
             if let Some(hex) = p.get("color_hex").and_then(Value::as_str) {
                 *color = ColorRgba::from_hex(hex)
@@ -1550,6 +1557,35 @@ fn build_fx_data(kind: FxKind, p: &Value) -> Result<FxLayerData, String> {
             }
             if let Some(v) = p.get("overlay_original").and_then(Value::as_bool) {
                 *overlay_original = v;
+            }
+            if let Some(m) = p.get("mode").and_then(Value::as_str) {
+                *mode = match normalize_key(m).as_str() {
+                    "hybrid" | "hybridink" => crate::types::OutlineMode::HybridInk,
+                    "dog" | "xdog" | "differenceofgaussians" => {
+                        crate::types::OutlineMode::DifferenceOfGaussians
+                    }
+                    "adaptive" | "adaptiveink" => crate::types::OutlineMode::AdaptiveInk,
+                    "sobel" | "sobeledges" | "scharr" => crate::types::OutlineMode::SobelEdges,
+                    _ => *mode,
+                };
+            }
+            if let Some(v) = p.get("detail").and_then(Value::as_f64) {
+                *detail = (v as f32).clamp(0.0, 2.5);
+            }
+            if let Some(v) = p.get("smoothing").and_then(Value::as_f64) {
+                *smoothing = (v as f32).clamp(0.0, 6.0);
+            }
+            if let Some(v) = p.get("black_point").and_then(Value::as_f64) {
+                *black_point = (v as f32).clamp(0.0, 0.9);
+            }
+            if let Some(v) = p.get("black_softness").and_then(Value::as_f64) {
+                *black_softness = (v as f32).clamp(0.02, 0.65);
+            }
+            if let Some(v) = p.get("contrast").and_then(Value::as_f64) {
+                *contrast = (v as f32).clamp(0.4, 5.0);
+            }
+            if let Some(v) = p.get("invert_tones").and_then(Value::as_bool) {
+                *invert_tones = v;
             }
         }
         FxLayerData::Glow {

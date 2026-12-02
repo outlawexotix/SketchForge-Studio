@@ -1,14 +1,25 @@
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{
-    AlphaMaskMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, LayerColorLabel, LayerKind,
-    LayerNode, ParticlePreset, ALL_BLEND_MODES,
+    AlphaMaskMode, BlendMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, LayerColorLabel,
+    LayerKind, LayerNode, ParticlePreset, ALL_BLEND_MODES,
 };
 
-#[derive(Default)]
 pub struct LayerPanelState {
     pub renaming_layer_id: Option<String>,
     pub rename_buffer: String,
     pub dragging_layer_idx: Option<usize>,
+    pub clip_new_blending_layer: bool,
+}
+
+impl Default for LayerPanelState {
+    fn default() -> Self {
+        Self {
+            renaming_layer_id: None,
+            rename_buffer: String::new(),
+            dragging_layer_idx: None,
+            clip_new_blending_layer: false,
+        }
+    }
 }
 
 /// Renders the floating Layers window with Raster/Group/Text/Special FX layers,
@@ -52,6 +63,42 @@ pub fn show_layer_panel(
                 {
                     state.active_dialog = ActiveDialog::AddFxLayer;
                 }
+                ui.menu_button(
+                    egui::RichText::new("+ Blend ▾").color(egui::Color32::from_rgb(245, 200, 110)),
+                    |ui| {
+                        ui.checkbox(
+                            &mut ui_state.clip_new_blending_layer,
+                            "Clip to layer below",
+                        );
+                        ui.separator();
+                        let presets: &[(&str, BlendMode, f32)] = &[
+                            ("Multiply (Shadow)", BlendMode::Multiply, 0.85),
+                            ("Darken", BlendMode::Darken, 0.85),
+                            ("Color Burn (Deep Shadow)", BlendMode::ColorBurn, 0.75),
+                            ("Glow (Luminous)", BlendMode::Glow, 0.90),
+                            ("Add (Linear Dodge)", BlendMode::Add, 0.85),
+                            ("Screen (Highlight)", BlendMode::Screen, 0.85),
+                            ("Color Dodge (Specular)", BlendMode::ColorDodge, 0.75),
+                            ("Lighten", BlendMode::Lighten, 0.85),
+                            ("Overlay (Contrast)", BlendMode::Overlay, 0.75),
+                            ("Soft Light (Subtle)", BlendMode::SoftLight, 0.80),
+                            ("Color (Tint / Recolor)", BlendMode::Color, 0.85),
+                            ("Hue", BlendMode::Hue, 0.85),
+                            ("Luminosity", BlendMode::Luminosity, 0.85),
+                        ];
+                        for &(label, mode, opacity) in presets {
+                            if ui.button(label).clicked() {
+                                state.add_blending_layer(
+                                    Some(label),
+                                    mode,
+                                    opacity,
+                                    ui_state.clip_new_blending_layer,
+                                );
+                                ui.close_menu();
+                            }
+                        }
+                    },
+                );
                 if ui
                     .button("+ Image")
                     .on_hover_text("Add Image as Layer (PNG/JPEG/BMP/GIF/TIFF)")
@@ -349,6 +396,19 @@ pub fn show_layer_panel(
                                             .small()
                                             .strong(),
                                     );
+                                    if layer.blend_mode != BlendMode::Normal {
+                                        let (bm_tag, bm_col) = blend_mode_badge(layer.blend_mode);
+                                        ui.label(
+                                            egui::RichText::new(format!("[{bm_tag}]"))
+                                                .color(bm_col)
+                                                .small()
+                                                .strong(),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Blending Layer: {}",
+                                            layer.blend_mode.display_name()
+                                        ));
+                                    }
 
                                     // Layer name / inline rename
                                     if is_renaming {
@@ -674,6 +734,36 @@ const ALL_COLOR_LABELS: [LayerColorLabel; 8] = [
     LayerColorLabel::Gray,
 ];
 
+fn blend_mode_badge(mode: BlendMode) -> (&'static str, egui::Color32) {
+    match mode {
+        BlendMode::Multiply => ("MUL", egui::Color32::from_rgb(195, 140, 250)),
+        BlendMode::Darken => ("DRK", egui::Color32::from_rgb(175, 130, 235)),
+        BlendMode::ColorBurn => ("BRN", egui::Color32::from_rgb(220, 120, 190)),
+        BlendMode::LinearBurn => ("LBN", egui::Color32::from_rgb(210, 115, 180)),
+        BlendMode::Glow => ("GLW", egui::Color32::from_rgb(255, 225, 105)),
+        BlendMode::SoftGlow => ("SGL", egui::Color32::from_rgb(250, 215, 130)),
+        BlendMode::Add => ("ADD", egui::Color32::from_rgb(255, 235, 135)),
+        BlendMode::Screen => ("SCR", egui::Color32::from_rgb(245, 220, 145)),
+        BlendMode::ColorDodge => ("DDG", egui::Color32::from_rgb(255, 200, 95)),
+        BlendMode::Lighten => ("LGT", egui::Color32::from_rgb(230, 220, 165)),
+        BlendMode::Overlay => ("OVR", egui::Color32::from_rgb(245, 165, 95)),
+        BlendMode::SoftLight => ("SFT", egui::Color32::from_rgb(240, 175, 115)),
+        BlendMode::HardLight => ("HRD", egui::Color32::from_rgb(245, 145, 85)),
+        BlendMode::VividLight => ("VVD", egui::Color32::from_rgb(250, 130, 90)),
+        BlendMode::LinearLight => ("LNL", egui::Color32::from_rgb(245, 140, 100)),
+        BlendMode::PinLight => ("PIN", egui::Color32::from_rgb(235, 155, 110)),
+        BlendMode::HardMix => ("MIX", egui::Color32::from_rgb(250, 120, 120)),
+        BlendMode::Difference => ("DIF", egui::Color32::from_rgb(130, 230, 195)),
+        BlendMode::Exclusion => ("EXC", egui::Color32::from_rgb(120, 215, 190)),
+        BlendMode::Hue => ("HUE", egui::Color32::from_rgb(115, 195, 250)),
+        BlendMode::Saturation => ("SAT", egui::Color32::from_rgb(115, 205, 245)),
+        BlendMode::Color => ("CLR", egui::Color32::from_rgb(125, 185, 255)),
+        BlendMode::Luminosity => ("LUM", egui::Color32::from_rgb(175, 210, 245)),
+        BlendMode::Replace => ("RPL", egui::Color32::from_rgb(200, 200, 200)),
+        BlendMode::Normal => ("NRM", egui::Color32::from_gray(160)),
+    }
+}
+
 fn label_color32(lbl: LayerColorLabel) -> egui::Color32 {
     match lbl {
         LayerColorLabel::None => egui::Color32::from_rgb(65, 70, 80),
@@ -709,12 +799,126 @@ pub fn show_fx_inspector_controls(ui: &mut egui::Ui, fx: &mut FxLayerData) -> bo
             thickness,
             color,
             overlay_original,
+            mode,
+            detail,
+            smoothing,
+            black_point,
+            black_softness,
+            contrast,
+            invert_tones,
         } => {
-            ui.label(egui::RichText::new("Extract Outline (Sobel)").weak().small());
-            changed |= ui.add(egui::Slider::new(threshold, 0.02..=0.95).text("Threshold")).changed();
-            changed |= ui.add(egui::Slider::new(thickness, 1.0..=12.0).text("Thickness")).changed();
-            changed |= edit_color_rgba(ui, "Line Color:", color);
-            changed |= ui.checkbox(overlay_original, "Overlay on Original").changed();
+            ui.label(
+                egui::RichText::new("Extract Line Drawing")
+                    .strong()
+                    .small()
+                    .color(egui::Color32::from_rgb(135, 215, 245)),
+            );
+
+            // One-click artist presets
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Presets:").small().weak());
+                if ui.small_button("Clean Ink").clicked() {
+                    *mode = crate::types::OutlineMode::HybridInk;
+                    *threshold = 0.12;
+                    *thickness = 1.4;
+                    *detail = 1.25;
+                    *smoothing = 0.75;
+                    *black_point = 0.22;
+                    *black_softness = 0.14;
+                    *contrast = 1.85;
+                    *invert_tones = false;
+                    changed = true;
+                }
+                if ui.small_button("Comic / Manga").clicked() {
+                    *mode = crate::types::OutlineMode::HybridInk;
+                    *threshold = 0.10;
+                    *thickness = 1.7;
+                    *detail = 1.5;
+                    *smoothing = 0.85;
+                    *black_point = 0.36;
+                    *black_softness = 0.10;
+                    *contrast = 2.6;
+                    *invert_tones = false;
+                    changed = true;
+                }
+                if ui.small_button("Pencil").clicked() {
+                    *mode = crate::types::OutlineMode::DifferenceOfGaussians;
+                    *threshold = 0.08;
+                    *thickness = 1.0;
+                    *detail = 1.4;
+                    *smoothing = 0.6;
+                    *black_point = 0.28;
+                    *black_softness = 0.34;
+                    *contrast = 1.15;
+                    *invert_tones = false;
+                    changed = true;
+                }
+                if ui.small_button("Technical").clicked() {
+                    *mode = crate::types::OutlineMode::SobelEdges;
+                    *threshold = 0.14;
+                    *thickness = 1.0;
+                    *detail = 1.3;
+                    *smoothing = 0.35;
+                    *black_point = 0.0;
+                    *black_softness = 0.12;
+                    *contrast = 2.2;
+                    *invert_tones = false;
+                    changed = true;
+                }
+            });
+
+            egui::ComboBox::from_id_salt("sf_outline_mode")
+                .selected_text(mode.display_name())
+                .show_ui(ui, |ui| {
+                    for m in crate::types::OutlineMode::ALL {
+                        changed |= ui
+                            .selectable_value(mode, m, m.display_name())
+                            .changed();
+                    }
+                });
+
+            ui.add_space(2.0);
+            changed |= ui
+                .add(egui::Slider::new(threshold, 0.01..=0.95).text("Edge Threshold"))
+                .on_hover_text("Lower values pick up finer edges; higher values keep only major contours")
+                .changed();
+            changed |= ui
+                .add(egui::Slider::new(detail, 0.0..=2.5).text("Line Definition"))
+                .on_hover_text("Boosts fine ridge & crease definition (eyes, hair, folds, internal details)")
+                .changed();
+            changed |= ui
+                .add(egui::Slider::new(contrast, 0.4..=4.0).text("Line Crispness"))
+                .on_hover_text("Sharpens ink density so lines read crisp and solid instead of faint gray")
+                .changed();
+            changed |= ui
+                .add(egui::Slider::new(thickness, 0.5..=12.0).text("Line Weight"))
+                .on_hover_text("Thins (<1.0) or thickens (>1.0) extracted line strokes")
+                .changed();
+            changed |= ui
+                .add(egui::Slider::new(smoothing, 0.0..=4.0).text("Pre-Denoise"))
+                .on_hover_text("Smooths photo grain/JPEG noise before line extraction")
+                .changed();
+
+            ui.separator();
+            ui.label(egui::RichText::new("Mid-Range Blacks & Shadows").small().weak());
+            changed |= ui
+                .add(egui::Slider::new(black_point, 0.0..=0.85).text("Mid-Range Blacks"))
+                .on_hover_text("Fills dark and mid-range shadow regions with solid ink instead of hollow outlines (0 = edges only)")
+                .changed();
+            changed |= ui
+                .add(egui::Slider::new(black_softness, 0.02..=0.60).text("Black Roll-Off"))
+                .on_hover_text("Low = graphic hard comic blacks; high = soft graphite/charcoal mid-tone shading")
+                .changed();
+
+            ui.separator();
+            changed |= edit_color_rgba(ui, "Ink Color:", color);
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(overlay_original, "Overlay Original").changed();
+                changed |= ui
+                    .checkbox(invert_tones, "Invert Tones")
+                    .on_hover_text("Enable for white-on-black sketches or inverted artwork")
+                    .changed();
+            });
         }
         FxLayerData::Glow {
             radius,

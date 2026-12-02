@@ -8,7 +8,7 @@
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64%20Native-0891b2?style=for-the-badge&logo=windows" alt="Windows x64 Native" />
   <img src="https://img.shields.io/badge/Built%20With-Rust%20%2B%20egui-f97316?style=for-the-badge&logo=rust" alt="Rust + egui" />
-  <img src="https://img.shields.io/badge/Tests-85%2F85%20Passing-22c55e?style=for-the-badge" alt="85/85 Unit Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-88%2F88%20Passing-22c55e?style=for-the-badge" alt="88/88 Unit Tests Passing" />
   <img src="https://img.shields.io/badge/MCP-23%20Native%20Tools-6366f1?style=for-the-badge" alt="23 MCP Tools" />
   <img src="https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge" alt="MIT License" />
 </p>

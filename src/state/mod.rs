@@ -958,6 +958,56 @@ impl StudioState {
         self.composite_dirty = true;
     }
 
+    /// Creates a dedicated functional Blending Layer pre-configured with a BlendMode,
+    /// opacity, and optional clipping mask to the layer below.
+    pub fn add_blending_layer(
+        &mut self,
+        name: Option<&str>,
+        mode: BlendMode,
+        opacity: f32,
+        clipped: bool,
+    ) {
+        self.push_undo();
+        let id = self.next_layer_id("blend");
+        let label = name
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} Layer", mode.display_name()));
+        let color_label = match mode {
+            BlendMode::Multiply | BlendMode::Darken | BlendMode::ColorBurn | BlendMode::LinearBurn => {
+                crate::types::LayerColorLabel::Purple
+            }
+            BlendMode::Glow | BlendMode::SoftGlow | BlendMode::Add | BlendMode::Screen | BlendMode::ColorDodge | BlendMode::Lighten => {
+                crate::types::LayerColorLabel::Yellow
+            }
+            BlendMode::Overlay | BlendMode::SoftLight | BlendMode::HardLight | BlendMode::VividLight | BlendMode::LinearLight | BlendMode::PinLight | BlendMode::HardMix => {
+                crate::types::LayerColorLabel::Orange
+            }
+            BlendMode::Color | BlendMode::Hue | BlendMode::Saturation | BlendMode::Luminosity => {
+                crate::types::LayerColorLabel::Blue
+            }
+            _ => crate::types::LayerColorLabel::Green,
+        };
+        let node = LayerNode {
+            id: id.clone(),
+            name: label.clone(),
+            kind: LayerKind::Raster,
+            blend_mode: mode,
+            opacity: opacity.clamp(0.0, 1.0),
+            clipping_mask: clipped,
+            color_label,
+            buffer: Some(PixelBuffer::new(self.doc.width, self.doc.height)),
+            ..Default::default()
+        };
+        let insert_at = self
+            .active_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(self.doc.layers.len());
+        self.doc.layers.insert(insert_at, node);
+        self.doc.active_layer_id = Some(id);
+        self.composite_dirty = true;
+        self.show_toast(format!("Added {} blending layer", mode.display_name()));
+    }
+
     pub fn add_layer_group(&mut self, name: Option<&str>) {
         self.push_undo();
         let id = self.next_layer_id("group");
@@ -2587,5 +2637,86 @@ mod tests {
         assert!(state.transform_tool.is_none());
         let center = state.composite.get_pixel(32, 32);
         assert!(center.r > 200 && center.g < 50 && center.b < 60 && center.a == 255);
+    }
+
+    #[test]
+    fn blending_layers_multiply_and_glow_composite_functionally() {
+        let mut state = StudioState::new();
+        state.new_document("BlendTest", 16, 16, ColorRgba::rgb(120, 120, 120));
+
+        // Add Multiply blending layer with 50% gray -> should darken 120 -> ~60
+        state.add_blending_layer(Some("Shadow"), BlendMode::Multiply, 1.0, false);
+        if let Some(buf) = state.active_drawable_buffer_mut() {
+            buf.fill(ColorRgba::rgb(128, 128, 128));
+        }
+        let comp1 = composite_document(
+            &state.doc.layers,
+            state.doc.width,
+            state.doc.height,
+            state.doc.background_color,
+            state.doc.background_visible,
+            0,
+        );
+        let darkened = comp1.get_pixel(8, 8);
+        assert!(darkened.r < 75, "Multiply should darken base: got {:?}", darkened);
+
+        // Add Glow blending layer with bright cyan -> should significantly brighten green & blue
+        state.add_blending_layer(Some("Neon"), BlendMode::Glow, 1.0, false);
+        if let Some(buf) = state.active_drawable_buffer_mut() {
+            buf.fill(ColorRgba::rgb(0, 180, 220));
+        }
+        let comp2 = composite_document(
+            &state.doc.layers,
+            state.doc.width,
+            state.doc.height,
+            state.doc.background_color,
+            state.doc.background_visible,
+            0,
+        );
+        let glowing = comp2.get_pixel(8, 8);
+        assert!(
+            glowing.b > 220 && glowing.g > 180,
+            "Glow layer should brightly illuminate base: got {:?}",
+            glowing
+        );
+    }
+
+    #[test]
+    fn special_fx_brush_set_contains_glow_and_darken_and_transforms_pixels() {
+        use crate::engine::brush_engine::{begin_stroke, end_stroke, StrokeOptions, StrokePoint};
+        use crate::types::BrushSetName;
+
+        let brushes = factory_brushes();
+        let sfx: Vec<&BrushPreset> = brushes
+            .iter()
+            .filter(|b| b.set == BrushSetName::SpecialFx)
+            .collect();
+        assert!(sfx.len() >= 10, "Expected at least 10 Special FX brushes");
+
+        let glow = sfx.iter().find(|b| b.id == "sfx-neon-glow").expect("Neon Glow Brush");
+        let darken = sfx.iter().find(|b| b.id == "sfx-darken").expect("Darken Brush");
+
+        let mut buf = PixelBuffer::new_filled(64, 64, ColorRgba::rgb(120, 120, 120));
+        let mut s1 = begin_stroke(
+            &mut buf,
+            glow,
+            ColorRgba::rgb(40, 210, 255),
+            StrokePoint { x: 20.0, y: 32.0, pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0 },
+            &StrokeOptions::default(),
+        );
+        end_stroke(&mut s1);
+        let glow_px = buf.get_pixel(20, 32);
+        assert!(glow_px.b > 200 && glow_px.g > 180, "Neon Glow should brighten: {:?}", glow_px);
+
+        let mut s2 = begin_stroke(
+            &mut buf,
+            darken,
+            ColorRgba::rgb(20, 20, 20),
+            StrokePoint { x: 44.0, y: 32.0, pressure: 1.0, tilt_x: 0.0, tilt_y: 0.0 },
+            &StrokeOptions::default(),
+        );
+        end_stroke(&mut s2);
+        let dark_px = buf.get_pixel(44, 32);
+        assert!(dark_px.r < 90 && dark_px.g < 90, "Darken brush should darken: {:?}", dark_px);
     }
 }
