@@ -126,8 +126,12 @@ impl CanvasViewport {
 
         state.ensure_composite_and_texture(ctx);
 
+        let tokens = crate::ui::glass_theme::GlassTokens::for_mode(
+            state.preferences.theme_dark,
+            state.preferences.glass_opacity,
+        );
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(egui::Color32::from_rgb(24, 26, 30)))
+            .frame(egui::Frame::none().fill(tokens.canvas_surround))
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
                 if state.needs_initial_fit && rect.width() > 32.0 && rect.height() > 32.0 {
@@ -141,16 +145,152 @@ impl CanvasViewport {
                 let painter = ui.painter_at(rect);
                 let center = rect.center();
 
+                // Subtle atmospheric studio radial glow behind the floating artboard
+                if tokens.dark {
+                    painter.circle_filled(
+                        center,
+                        rect.width().min(rect.height()) * 0.48,
+                        egui::Color32::from_rgba_unmultiplied(32, 96, 130, 14),
+                    );
+                    painter.circle_filled(
+                        center,
+                        rect.width().min(rect.height()) * 0.30,
+                        egui::Color32::from_rgba_unmultiplied(45, 212, 191, 10),
+                    );
+                }
+
                 // 1. Draw canvas backdrop & GPU texture (supports rotation via Mesh)
                 self.paint_canvas_mesh(&painter, center, state);
 
                 // 2. Process pointer / stylus / scroll / pan / tool interactions
                 self.handle_input(ctx, &response, center, state);
 
+                // 2b. Immersive Glass Right-Click Context Menu on Canvas
+                response.context_menu(|ui| {
+                    ui.set_min_width(196.0);
+                    ui.label(
+                        egui::RichText::new("✦ Quick Studio Menu")
+                            .strong()
+                            .small()
+                            .color(tokens.accent_cyan),
+                    );
+                    ui.separator();
+                    ui.menu_button("Tools", |ui| {
+                        for (lbl, tool) in [
+                            ("Brush  (B)", ToolId::Brush),
+                            ("Eraser  (E)", ToolId::Eraser),
+                            ("Smudge", ToolId::Smudge),
+                            ("Fill  (G)", ToolId::Fill),
+                            ("Gradient", ToolId::Gradient),
+                            ("Liquify  (Q)", ToolId::Liquify),
+                            ("Eyedropper  (I)", ToolId::Eyedropper),
+                        ] {
+                            if ui.selectable_label(state.active_tool == tool, lbl).clicked() {
+                                state.active_tool = tool;
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Free Transform  (Ctrl+T)").clicked() {
+                            state.begin_transform_session();
+                            ui.close_menu();
+                        }
+                        if ui.button("Interactive Crop  (C)").clicked() {
+                            state.begin_crop_session();
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Layer & Blending", |ui| {
+                        if ui.button("+ New Raster Layer").clicked() {
+                            state.add_raster_layer(None);
+                            ui.close_menu();
+                        }
+                        if ui.button("+ Multiply Shadow Layer").clicked() {
+                            state.add_blending_layer(
+                                Some("Multiply (Shadow)"),
+                                crate::types::BlendMode::Multiply,
+                                0.85,
+                                false,
+                            );
+                            ui.close_menu();
+                        }
+                        if ui.button("+ Glow Light Layer").clicked() {
+                            state.add_blending_layer(
+                                Some("Glow (Luminous)"),
+                                crate::types::BlendMode::Glow,
+                                0.90,
+                                false,
+                            );
+                            ui.close_menu();
+                        }
+                        if ui.button("+ Overlay Contrast Layer").clicked() {
+                            state.add_blending_layer(
+                                Some("Overlay (Contrast)"),
+                                crate::types::BlendMode::Overlay,
+                                0.75,
+                                false,
+                            );
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("✂ Remove Background...").clicked() {
+                            state.active_dialog = ActiveDialog::RemoveBackground;
+                            ui.close_menu();
+                        }
+                        if ui.button("Comic Bubble / Speed Lines...").clicked() {
+                            state.active_dialog = ActiveDialog::ComicTools;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Workspace Layout", |ui| {
+                        use crate::ui::glass_theme::WorkspaceLayoutPreset;
+                        if ui.button("Default Studio").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::DefaultStudio);
+                            ui.close_menu();
+                        }
+                        if ui.button("Minimalist Focus").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::MinimalistFocus);
+                            ui.close_menu();
+                        }
+                        if ui.button("Illustration Pro").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::IllustrationPro);
+                            ui.close_menu();
+                        }
+                        if ui.button("Animation Suite").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::AnimationSuite);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Fit Canvas  (Ctrl+0)").clicked() {
+                        state.needs_initial_fit = true;
+                        ui.close_menu();
+                    }
+                    if ui
+                        .selectable_label(state.grayscale_proof, "Grayscale Value Check  (V)")
+                        .clicked()
+                    {
+                        state.grayscale_proof = !state.grayscale_proof;
+                        state.composite_dirty = true;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!state.undo_stack.is_empty(), egui::Button::new("Undo")).clicked() {
+                            state.undo();
+                            ui.close_menu();
+                        }
+                        if ui.add_enabled(!state.redo_stack.is_empty(), egui::Button::new("Redo")).clicked() {
+                            state.redo();
+                            ui.close_menu();
+                        }
+                    });
+                });
+
                 // 3. Draw overlays: pixel grid, symmetry, guides, marching ants, interactive handles, cursor
                 self.paint_overlays(ctx, &painter, rect, center, state);
 
-                // 4. Bottom-right Studio HUD + Live Pen Telemetry + Toast
+                // 4. Bottom-right Floating Glass Studio HUD + Live Pen Telemetry
                 self.paint_hud(&painter, rect, state);
             });
     }
@@ -1684,54 +1824,42 @@ impl CanvasViewport {
             ));
         }
 
+        let tokens = crate::ui::glass_theme::GlassTokens::for_mode(
+            state.preferences.theme_dark,
+            state.preferences.glass_opacity,
+        );
         let font = egui::FontId::monospace(11.5);
-        let galley = painter.layout_no_wrap(hud_text, font, egui::Color32::from_gray(230));
-        let pad = egui::vec2(10.0, 5.0);
+        let galley = painter.layout_no_wrap(hud_text, font, tokens.text_primary);
+        let pad = egui::vec2(12.0, 6.0);
         let box_size = galley.size() + pad * 2.0;
         let box_pos = egui::pos2(
-            rect.right() - box_size.x - 12.0,
-            rect.bottom() - box_size.y - 10.0,
+            rect.right() - box_size.x - 14.0,
+            rect.bottom() - box_size.y - 12.0,
         );
         let box_rect = egui::Rect::from_min_size(box_pos, box_size);
+        // Subtle weightless ambient shadow under the HUD pill
         painter.rect_filled(
-            box_rect,
-            6.0,
-            egui::Color32::from_rgba_unmultiplied(18, 20, 26, 215),
+            box_rect.translate(egui::vec2(0.0, 3.0)).expand(2.0),
+            10.0,
+            egui::Color32::from_rgba_unmultiplied(
+                0,
+                0,
+                0,
+                if state.preferences.theme_dark { 85 } else { 32 },
+            ),
         );
+        painter.rect_filled(box_rect, 9.0, tokens.popup_fill);
         painter.rect_stroke(
             box_rect,
-            6.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(65)),
+            9.0,
+            egui::Stroke::new(1.0_f32, tokens.border_specular),
         );
-        painter.galley(box_pos + pad, galley, egui::Color32::from_gray(230));
-
-        // Toast notification (top-center of canvas, fades after 2.6s)
-        if let Some((ref msg, when)) = state.toast {
-            if when.elapsed().as_secs_f32() < 2.6 {
-                let t_galley = painter.layout_no_wrap(
-                    msg.clone(),
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
-                );
-                let t_size = t_galley.size() + egui::vec2(20.0, 10.0);
-                let t_pos = egui::pos2(rect.center().x - t_size.x * 0.5, rect.top() + 14.0);
-                let t_rect = egui::Rect::from_min_size(t_pos, t_size);
-                painter.rect_filled(
-                    t_rect,
-                    8.0,
-                    egui::Color32::from_rgba_unmultiplied(32, 38, 52, 235),
-                );
-                painter.rect_stroke(
-                    t_rect,
-                    8.0,
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(90, 165, 255)),
-                );
-                painter.galley(
-                    t_pos + egui::vec2(10.0, 5.0),
-                    t_galley,
-                    egui::Color32::WHITE,
-                );
-            }
-        }
+        // Left-edge Arctic Cyan telemetry accent bar
+        let accent_bar = egui::Rect::from_min_size(
+            egui::pos2(box_rect.left() + 3.0, box_rect.top() + 5.0),
+            egui::vec2(2.5, (box_rect.height() - 10.0).max(4.0)),
+        );
+        painter.rect_filled(accent_bar, 1.5, tokens.accent_cyan);
+        painter.galley(box_pos + pad, galley, tokens.text_primary);
     }
 }

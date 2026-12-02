@@ -10,6 +10,7 @@ use crate::ui::canvas_viewport::CanvasViewport;
 use crate::ui::color_panel::{show_color_panels, ColorPanelState};
 use crate::ui::dialogs::{show_dialogs, DialogState};
 use crate::ui::flipbook_panel::show_flipbook_panel;
+use crate::ui::glass_theme::{apply_glass_studio_visuals, glass_hud_frame, GlassTokens};
 use crate::ui::lagoon_pucks::show_lagoon_and_pucks;
 use crate::ui::layer_panel::{show_layer_panel, LayerPanelState};
 use crate::ui::menu_bar::show_menu_bar;
@@ -29,11 +30,12 @@ pub struct SketchForgeApp {
     pub ai_mcp_ui: AiMcpPanelState,
     pen_hook_installed: bool,
     applied_dark_theme: Option<bool>,
+    applied_glass_opacity: Option<f32>,
 }
 
 impl SketchForgeApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        apply_studio_visuals(&cc.egui_ctx, true);
+        apply_glass_studio_visuals(&cc.egui_ctx, true, 0.82);
         Self {
             state: StudioState::new(),
             viewport: CanvasViewport::new(),
@@ -46,6 +48,7 @@ impl SketchForgeApp {
             ai_mcp_ui: AiMcpPanelState::default(),
             pen_hook_installed: false,
             applied_dark_theme: Some(true),
+            applied_glass_opacity: Some(0.82),
         }
     }
 }
@@ -60,11 +63,18 @@ impl eframe::App for SketchForgeApp {
             }
         }
 
-        // Sync dark/light studio theme
+        // Sync dark/light Spatial Glassmorphism theme & translucency
         let want_dark = self.state.preferences.theme_dark;
-        if self.applied_dark_theme != Some(want_dark) {
-            apply_studio_visuals(ctx, want_dark);
+        let want_op = self.state.preferences.glass_opacity;
+        if self.applied_dark_theme != Some(want_dark)
+            || self
+                .applied_glass_opacity
+                .map(|o| (o - want_op).abs() > 0.005)
+                .unwrap_or(true)
+        {
+            apply_glass_studio_visuals(ctx, want_dark, want_op);
             self.applied_dark_theme = Some(want_dark);
+            self.applied_glass_opacity = Some(want_op);
         }
 
         // One-time silent startup update check (when enabled in Preferences)
@@ -164,31 +174,6 @@ impl eframe::App for SketchForgeApp {
     }
 }
 
-fn apply_studio_visuals(ctx: &egui::Context, dark: bool) {
-    let mut visuals = if dark {
-        let mut v = egui::Visuals::dark();
-        v.window_fill = egui::Color32::from_rgb(28, 31, 37);
-        v.panel_fill = egui::Color32::from_rgb(24, 27, 32);
-        v.faint_bg_color = egui::Color32::from_rgb(34, 38, 46);
-        v.extreme_bg_color = egui::Color32::from_rgb(18, 20, 24);
-        v.selection.bg_fill = egui::Color32::from_rgb(56, 118, 212);
-        v.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(130, 185, 255));
-        v.window_rounding = egui::Rounding::same(6.0);
-        v
-    } else {
-        let mut v = egui::Visuals::light();
-        v.window_rounding = egui::Rounding::same(6.0);
-        v
-    };
-    visuals.window_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 4.0),
-        blur: 12.0,
-        spread: 0.0,
-        color: egui::Color32::from_black_alpha(90),
-    };
-    ctx.set_visuals(visuals);
-}
-
 fn show_toast_banner(ctx: &egui::Context, state: &mut StudioState) {
     let Some((msg, shown_at)) = state.toast.clone() else {
         return;
@@ -199,25 +184,28 @@ fn show_toast_banner(ctx: &egui::Context, state: &mut StudioState) {
         return;
     }
 
+    let t = GlassTokens::for_mode(
+        state.preferences.theme_dark,
+        state.preferences.glass_opacity,
+    );
     let screen = ctx.screen_rect();
-    let pos = egui::pos2(screen.center().x - 160.0, screen.bottom() - 48.0);
+    let pos = egui::pos2(screen.center().x - 175.0, screen.bottom() - 56.0);
     egui::Area::new(egui::Id::new("sf_toast_banner"))
         .fixed_pos(pos)
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(egui::Color32::from_rgba_unmultiplied(24, 28, 36, 235))
-                .stroke(egui::Stroke::new(
-                    1.0_f32,
-                    egui::Color32::from_rgb(80, 145, 230),
-                ))
-                .rounding(6.0)
-                .inner_margin(egui::Margin::symmetric(14.0, 7.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(280.0);
-                    ui.label(egui::RichText::new(msg).color(egui::Color32::WHITE));
+            glass_hud_frame(
+                state.preferences.theme_dark,
+                state.preferences.glass_opacity,
+            )
+            .show(ui, |ui| {
+                ui.set_min_width(300.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("◆").color(t.accent_cyan).strong());
+                    ui.label(egui::RichText::new(msg).color(t.text_primary));
                 });
+            });
         });
 
     ctx.request_repaint_after(Duration::from_millis(250));

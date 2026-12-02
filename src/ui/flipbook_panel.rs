@@ -10,6 +10,10 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
     }
 
     egui::TopBottomPanel::bottom("sketchforge_flipbook_timeline")
+        .frame(crate::ui::glass_theme::glass_bar_frame(
+            state.preferences.theme_dark,
+            state.preferences.glass_opacity,
+        ))
         .resizable(true)
         .default_height(132.0)
         .min_height(106.0)

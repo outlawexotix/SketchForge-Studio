@@ -367,6 +367,7 @@ pub struct StudioState {
     // Floating puck positions & layer ID counter
     pub brush_puck_pos: egui::Pos2,
     pub color_puck_pos: egui::Pos2,
+    pub workspace_layout_rev: u32,
     next_layer_seq: u64,
     pub needs_initial_fit: bool,
 }
@@ -529,6 +530,7 @@ impl StudioState {
 
             brush_puck_pos: egui::pos2(24.0, 220.0),
             color_puck_pos: egui::pos2(24.0, 310.0),
+            workspace_layout_rev: 0,
             next_layer_seq: 2,
             needs_initial_fit: true,
         }
@@ -2794,6 +2796,81 @@ impl StudioState {
                 l.blend_mode = mode;
                 self.record_macro_event(ActionMacroEvent::SetBlendMode(mode));
                 self.composite_dirty = true;
+            }
+        }
+    }
+
+    /// Arranges all floating glass windows into a curated studio layout preset and resets
+    /// their positions cleanly so nothing overlaps.
+    pub fn apply_workspace_layout(&mut self, preset: crate::ui::glass_theme::WorkspaceLayoutPreset) {
+        use crate::ui::glass_theme::WorkspaceLayoutPreset;
+        self.workspace_layout_rev = self.workspace_layout_rev.wrapping_add(1);
+        match preset {
+            WorkspaceLayoutPreset::DefaultStudio => {
+                self.panels = PanelVisibility::default();
+                self.brush_puck_pos = egui::pos2(96.0, 520.0);
+                self.color_puck_pos = egui::pos2(96.0, 610.0);
+                self.show_toast("Workspace: Default Studio");
+            }
+            WorkspaceLayoutPreset::MinimalistFocus => {
+                self.panels = PanelVisibility {
+                    toolbar: true,
+                    lagoon: true,
+                    brush_puck: true,
+                    color_puck: true,
+                    brush_palette: false,
+                    brush_library: false,
+                    brush_editor: false,
+                    layer_editor: false,
+                    color_editor: false,
+                    custom_colors: false,
+                    flipbook: false,
+                    plugins: false,
+                    reference_window: false,
+                    navigator: false,
+                    ai_assistant: false,
+                };
+                self.show_toast("Workspace: Minimalist Focus");
+            }
+            WorkspaceLayoutPreset::IllustrationPro => {
+                self.panels = PanelVisibility {
+                    toolbar: true,
+                    lagoon: true,
+                    brush_puck: true,
+                    color_puck: true,
+                    brush_palette: true,
+                    brush_library: false,
+                    brush_editor: false,
+                    layer_editor: true,
+                    color_editor: true,
+                    custom_colors: false,
+                    flipbook: false,
+                    plugins: false,
+                    reference_window: true,
+                    navigator: true,
+                    ai_assistant: false,
+                };
+                self.show_toast("Workspace: Illustration Pro");
+            }
+            WorkspaceLayoutPreset::AnimationSuite => {
+                self.panels = PanelVisibility {
+                    toolbar: true,
+                    lagoon: true,
+                    brush_puck: true,
+                    color_puck: true,
+                    brush_palette: true,
+                    brush_library: false,
+                    brush_editor: false,
+                    layer_editor: true,
+                    color_editor: false,
+                    custom_colors: false,
+                    flipbook: true,
+                    plugins: false,
+                    reference_window: false,
+                    navigator: true,
+                    ai_assistant: false,
+                };
+                self.show_toast("Workspace: Animation Suite");
             }
         }
     }

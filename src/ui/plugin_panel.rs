@@ -28,8 +28,9 @@ pub fn show_plugin_panel(
     {
         let mut open = state.panels.plugins;
         egui::Window::new("Plugin Manager")
-            .id(egui::Id::new("sf_plugin_panel"))
+            .id(egui::Id::new(("sf_plugin_panel", state.workspace_layout_rev)))
             .open(&mut open)
+            .constrain(true)
             .default_pos(egui::pos2(480.0, 140.0))
             .default_size(egui::vec2(520.0, 380.0))
             .resizable(true)

@@ -851,7 +851,12 @@ fn show_preferences_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &m
 
             match dlg.prefs_tab {
                 PrefsTab::General => {
-                    ui.checkbox(&mut state.preferences.theme_dark, "Dark Neutral Studio Theme");
+                    ui.checkbox(&mut state.preferences.theme_dark, "Dark Spatial Glass Theme");
+                    ui.add(
+                        egui::Slider::new(&mut state.preferences.glass_opacity, 0.50..=0.98)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                            .text("Window Glass Opacity"),
+                    );
                     egui::ComboBox::from_label("Canvas Cursor Mode")
                         .selected_text(format!("{:?}", state.preferences.cursor_mode))
                         .show_ui(ui, |ui| {

@@ -1,8 +1,9 @@
 use crate::engine::updater::UpdateStatus;
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{FxKind, FxLayerData, ImageAdjustParams, SelectionMask, ALL_FX_KINDS};
+use crate::ui::glass_theme::{glass_bar_frame, WorkspaceLayoutPreset};
 
-/// Renders the native top menu bar:
+/// Renders the native top glass menu bar:
 /// File, Edit, Image, Layer, FX, Plugins, View, Action, Window, Help.
 pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
     if state.ui_hidden || state.presentation_mode || state.auto_hiding_now {
@@ -10,7 +11,11 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
     }
 
     egui::TopBottomPanel::top("sketchforge_menu_bar")
-        .exact_height(26.0)
+        .exact_height(28.0)
+        .frame(glass_bar_frame(
+            state.preferences.theme_dark,
+            state.preferences.glass_opacity,
+        ))
         .show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 // ---- FILE ----
@@ -518,6 +523,30 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                     ui.checkbox(&mut state.panels.reference_window, "Reference Pinboard");
                     ui.checkbox(&mut state.panels.navigator, "Navigator Minimap");
                     ui.checkbox(&mut state.panels.ai_assistant, "AI & MCP Studio Assistant");
+                    ui.separator();
+                    ui.menu_button("Workspace Layout", |ui| {
+                        if ui.button("Default Studio").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::DefaultStudio);
+                            ui.close_menu();
+                        }
+                        if ui.button("Minimalist Focus (Canvas Only)").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::MinimalistFocus);
+                            ui.close_menu();
+                        }
+                        if ui.button("Illustration Pro (+ Ref & Nav)").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::IllustrationPro);
+                            ui.close_menu();
+                        }
+                        if ui.button("Animation Suite (FlipBook)").clicked() {
+                            state.apply_workspace_layout(WorkspaceLayoutPreset::AnimationSuite);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.separator();
+                    ui.add(
+                        egui::Slider::new(&mut state.preferences.glass_opacity, 0.50..=0.98)
+                            .text("Glass Opacity"),
+                    );
                 });
 
                 // ---- HELP ----

@@ -1236,6 +1236,10 @@ fn default_auto_check_updates() -> bool {
     true
 }
 
+fn default_glass_opacity() -> f32 {
+    0.82
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub theme_dark: bool,
@@ -1250,6 +1254,8 @@ pub struct UserPreferences {
     pub show_grid: bool,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
 }
 
 impl Default for UserPreferences {
@@ -1266,6 +1272,7 @@ impl Default for UserPreferences {
             show_rulers: false,
             show_grid: false,
             auto_check_updates: true,
+            glass_opacity: default_glass_opacity(),
         }
     }
 }

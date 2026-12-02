@@ -41,8 +41,9 @@ pub fn show_reference_and_navigator(
     if state.panels.reference_window {
         let mut open = state.panels.reference_window;
         egui::Window::new("Reference Pinboard")
-            .id(egui::Id::new("sf_reference_pinboard"))
+            .id(egui::Id::new(("sf_reference_pinboard", state.workspace_layout_rev)))
             .open(&mut open)
+            .constrain(true)
             .default_pos(egui::pos2(24.0, 380.0))
             .default_size(egui::vec2(280.0, 310.0))
             .resizable(true)
@@ -190,8 +191,9 @@ pub fn show_reference_and_navigator(
     if state.panels.navigator {
         let mut open = state.panels.navigator;
         egui::Window::new("Navigator")
-            .id(egui::Id::new("sf_navigator_minimap"))
+            .id(egui::Id::new(("sf_navigator_minimap", state.workspace_layout_rev)))
             .open(&mut open)
+            .constrain(true)
             .default_pos(egui::pos2(1130.0, 665.0))
             .default_size(egui::vec2(236.0, 198.0))
             .resizable(false)

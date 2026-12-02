@@ -321,8 +321,9 @@ pub fn show_ai_mcp_panel(
 
     let mut open = state.panels.ai_assistant;
     egui::Window::new("AI & MCP Studio Assistant")
-        .id(egui::Id::new("sf_ai_mcp_assistant"))
+        .id(egui::Id::new(("sf_ai_mcp_assistant", state.workspace_layout_rev)))
         .open(&mut open)
+        .constrain(true)
         .default_pos(egui::pos2(360.0, 96.0))
         .default_size(egui::vec2(340.0, 440.0))
         .resizable(true)

@@ -14,6 +14,10 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
 
     egui::TopBottomPanel::top("sketchforge_top_toolbar")
         .resizable(false)
+        .frame(crate::ui::glass_theme::glass_bar_frame(
+            state.preferences.theme_dark,
+            state.preferences.glass_opacity,
+        ))
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);

@@ -38,10 +38,11 @@ pub fn show_layer_panel(
 
     let mut open = state.panels.layer_editor;
     egui::Window::new("Layers")
-        .id(egui::Id::new("sf_layer_panel"))
+        .id(egui::Id::new(("sf_layer_panel", state.workspace_layout_rev)))
         .open(&mut open)
+        .constrain(true)
         .default_pos(egui::pos2(1130.0, 96.0))
-        .default_size(egui::vec2(296.0, 560.0))
+        .default_size(egui::vec2(304.0, 560.0))
         .resizable(true)
         .show(ctx, |ui| {
             // ---- Top Add Buttons ----

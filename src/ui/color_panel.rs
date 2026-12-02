@@ -96,10 +96,11 @@ fn show_color_editor(
 
     let mut open = state.panels.color_editor;
     egui::Window::new("Color Editor")
-        .id(egui::Id::new("sf_color_editor"))
+        .id(egui::Id::new(("sf_color_editor", state.workspace_layout_rev)))
         .open(&mut open)
         .default_pos(egui::pos2(12.0, 440.0))
         .default_width(276.0)
+        .constrain(true)
         .resizable(true)
         .show(ctx, |ui| {
             // Active color header + hex + transparent + randomizer
@@ -656,10 +657,11 @@ fn show_custom_palettes_window(
 ) {
     let mut open = state.panels.custom_colors;
     egui::Window::new("Color Palettes (.skcolors)")
-        .id(egui::Id::new("sf_custom_palettes"))
+        .id(egui::Id::new(("sf_custom_palettes", state.workspace_layout_rev)))
         .open(&mut open)
         .default_pos(egui::pos2(300.0, 440.0))
         .default_width(270.0)
+        .constrain(true)
         .resizable(true)
         .show(ctx, |ui| {
             if state.custom_palettes.is_empty() {

@@ -161,16 +161,17 @@ fn show_brush_palette(
 ) {
     let mut open = state.panels.brush_palette;
     egui::Window::new("Brush Palette")
-        .id(egui::Id::new("sf_brush_palette"))
+        .id(egui::Id::new(("sf_brush_palette", state.workspace_layout_rev)))
         .open(&mut open)
         .default_pos(egui::pos2(12.0, 96.0))
         .default_width(210.0)
+        .constrain(true)
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui
                     .button("Library")
-                    .on_hover_text("Open 17-set Brush Library")
+                    .on_hover_text("Open 18-set Brush Library")
                     .clicked()
                 {
                     state.panels.brush_library = !state.panels.brush_library;
@@ -279,11 +280,12 @@ fn show_brush_library(
     ui_state: &mut BrushPanelState,
 ) {
     let mut open = state.panels.brush_library;
-    egui::Window::new("Brush Library (17 Sets)")
-        .id(egui::Id::new("sf_brush_library"))
+    egui::Window::new("Brush Library (18 Sets)")
+        .id(egui::Id::new(("sf_brush_library", state.workspace_layout_rev)))
         .open(&mut open)
         .default_pos(egui::pos2(236.0, 96.0))
         .default_size(egui::vec2(460.0, 420.0))
+        .constrain(true)
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -415,10 +417,11 @@ fn show_brush_library(
 fn show_brush_editor(ctx: &egui::Context, state: &mut StudioState, ui_state: &mut BrushPanelState) {
     let mut open = state.panels.brush_editor;
     egui::Window::new("Brush Properties")
-        .id(egui::Id::new("sf_brush_editor"))
+        .id(egui::Id::new(("sf_brush_editor", state.workspace_layout_rev)))
         .open(&mut open)
         .default_pos(egui::pos2(236.0, 530.0))
         .default_width(320.0)
+        .constrain(true)
         .resizable(true)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
