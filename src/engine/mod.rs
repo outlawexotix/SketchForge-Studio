@@ -11,5 +11,6 @@ pub mod guides;
 pub mod image_adjustments;
 pub mod persistence;
 pub mod pixel_buffer;
+pub mod plugins;
 pub mod selection_warp;
 pub mod textures;

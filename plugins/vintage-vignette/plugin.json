@@ -1,0 +1,31 @@
+{
+  "id": "vintage-vignette",
+  "name": "Vintage Vignette",
+  "version": "1.0.0",
+  "author": "SketchForge Studio",
+  "description": "Applies warm analog film color grading and adds a soft grained vignette overlay.",
+  "kind": "FilterChain",
+  "enabled": true,
+  "actions": [
+    {
+      "ApplyColorMatrix": {
+        "matrix": [
+          0.92, 0.14, 0.04, 0.0, 0.02,
+          0.06, 0.86, 0.08, 0.0, 0.01,
+          0.02, 0.10, 0.72, 0.0, 0.0,
+          0.0,  0.0,  0.0,  1.0, 0.0
+        ]
+      }
+    },
+    {
+      "GenerateVignette": {
+        "strength": 0.65,
+        "softness": 0.45,
+        "grain": 0.12,
+        "color": { "r": 28, "g": 18, "b": 12, "a": 255 }
+      }
+    }
+  ],
+  "brushes": [],
+  "palettes": []
+}

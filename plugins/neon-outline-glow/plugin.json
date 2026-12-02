@@ -1,0 +1,44 @@
+{
+  "id": "neon-outline-glow",
+  "name": "Neon Outline + Glow",
+  "version": "1.0.0",
+  "author": "SketchForge Studio",
+  "description": "Adds a live cyan Extract Outline FX layer paired with an Additive Neon Glow FX layer.",
+  "kind": "FilterChain",
+  "enabled": true,
+  "actions": [
+    {
+      "AddFxLayer": {
+        "name": "Neon Outline",
+        "fx": {
+          "ExtractOutline": {
+            "threshold": 0.18,
+            "thickness": 2.0,
+            "color": { "r": 0, "g": 245, "b": 255, "a": 255 },
+            "overlay_original": true
+          }
+        },
+        "blend_mode": "Normal",
+        "opacity": 1.0
+      }
+    },
+    {
+      "AddFxLayer": {
+        "name": "Neon Glow",
+        "fx": {
+          "Glow": {
+            "radius": 10.0,
+            "intensity": 1.4,
+            "threshold": 0.3,
+            "color_tint": { "r": 0, "g": 220, "b": 255, "a": 255 },
+            "inner": false
+          }
+        },
+        "blend_mode": "Add",
+        "opacity": 0.85
+      }
+    }
+  ],
+  "brushes": [],
+  "palettes": []
+}

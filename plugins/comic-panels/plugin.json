@@ -1,0 +1,22 @@
+{
+  "id": "comic-panels",
+  "name": "Comic Panel Grid",
+  "version": "1.0.0",
+  "author": "SketchForge Studio",
+  "description": "Generates a crisp 2x2 comic page panel grid with gutters and ink borders.",
+  "kind": "Generator",
+  "enabled": true,
+  "actions": [
+    {
+      "GenerateComicGrid": {
+        "rows": 2,
+        "cols": 2,
+        "gutter": 18,
+        "border_px": 4,
+        "border_color": { "r": 0, "g": 0, "b": 0, "a": 255 }
+      }
+    }
+  ],
+  "brushes": [],
+  "palettes": []
+}
