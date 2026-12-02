@@ -1530,14 +1530,52 @@ fn show_remove_background_dialog(
                 changed |= ui
                     .checkbox(
                         &mut dlg.remove_bg.auto_detect_border,
-                        "Auto-Detect Border Background Colors",
+                        "Auto-Detect Upper Border Background Colors",
                     )
                     .on_hover_text(
-                        "Automatically clusters perimeter & corner pixels to handle slight backdrop gradients",
+                        "Samples the upper corners & perimeter of the opaque image (avoids bottom-touching subjects)",
                     )
                     .changed();
 
-                if !dlg.remove_bg.auto_detect_border {
+                if dlg.remove_bg.auto_detect_border {
+                    if let Some(buf) = state
+                        .active_layer_index()
+                        .and_then(|i| state.doc.layers.get(i))
+                        .and_then(|l| l.buffer.as_ref())
+                    {
+                        let detected = detect_border_background_colors(buf);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Detected BG:").small().weak());
+                            for c in detected {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    egui::vec2(18.0, 14.0),
+                                    egui::Sense::click(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    3.0,
+                                    egui::Color32::from_rgb(c.r, c.g, c.b),
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    3.0,
+                                    egui::Stroke::new(1.0_f32, egui::Color32::from_gray(140)),
+                                );
+                                if resp
+                                    .on_hover_text(format!(
+                                        "Click to lock key color RGB({}, {}, {})",
+                                        c.r, c.g, c.b
+                                    ))
+                                    .clicked()
+                                {
+                                    dlg.remove_bg.auto_detect_border = false;
+                                    dlg.remove_bg.key_color = c;
+                                    changed = true;
+                                }
+                            }
+                        });
+                    }
+                } else {
                     ui.horizontal(|ui| {
                         ui.label("Key Color:");
                         let mut rgb = [
@@ -1561,15 +1599,9 @@ fn show_remove_background_dialog(
                             dlg.remove_bg.key_color = ColorRgba::rgb(0, 220, 40);
                             changed = true;
                         }
-                        if ui.small_button("Top-Left").clicked() {
-                            if let Some(buf) = state
-                                .active_layer_index()
-                                .and_then(|i| state.doc.layers.get(i))
-                                .and_then(|l| l.buffer.as_ref())
-                            {
-                                dlg.remove_bg.key_color = buf.get_pixel(0, 0);
-                                changed = true;
-                            }
+                        if ui.small_button("Use Active Color").clicked() {
+                            dlg.remove_bg.key_color = state.active_color;
+                            changed = true;
                         }
                     });
                 }
@@ -1578,10 +1610,10 @@ fn show_remove_background_dialog(
             ui.add_space(4.0);
             changed |= ui
                 .add(
-                    egui::Slider::new(&mut dlg.remove_bg.tolerance, 1.0..=160.0)
+                    egui::Slider::new(&mut dlg.remove_bg.tolerance, 1.0..=140.0)
                         .text("Tolerance"),
                 )
-                .on_hover_text("How far from the background color to remove")
+                .on_hover_text("Lower keeps more of the subject; higher removes more backdrop variation")
                 .changed();
             changed |= ui
                 .add(
@@ -1603,6 +1635,12 @@ fn show_remove_background_dialog(
                         .text("De-Fringe"),
                 )
                 .on_hover_text("Strips background color bleed from semi-transparent edges")
+                .changed();
+            changed |= ui
+                .checkbox(
+                    &mut dlg.remove_bg.invert_mask,
+                    "Invert Mask (Swap Subject / Background)",
+                )
                 .changed();
 
             if changed {

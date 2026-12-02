@@ -267,22 +267,59 @@ mod tests {
         assert_eq!(paper.get_pixel(0, 0).a, 0);
         assert!(paper.get_pixel(6, 6).a > 230);
     }
+
+    #[test]
+    fn remove_background_protects_bottom_touching_portrait_and_centered_imports() {
+        // 32x32 canvas with a centered 20x20 imported photo surrounded by transparent padding
+        // Inside the photo: light blue sky backdrop + dark red portrait torso touching the bottom edge
+        let mut src = PixelBuffer::new(32, 32);
+        let sky = ColorRgba::rgb(175, 210, 240);
+        let torso = ColorRgba::rgb(120, 35, 45);
+        for y in 6..26 {
+            for x in 6..26 {
+                src.set_pixel(x, y, sky);
+            }
+        }
+        // Head + torso touching bottom edge (y = 25)
+        for y in 12..26 {
+            for x in 11..21 {
+                src.set_pixel(x, y, torso);
+            }
+        }
+
+        let out = remove_background(&src, &RemoveBackgroundParams::default());
+        assert_eq!(out.get_pixel(7, 7).a, 0, "Upper-left sky inside imported bounds must be removed");
+        assert_eq!(out.get_pixel(24, 7).a, 0, "Upper-right sky inside imported bounds must be removed");
+        assert_eq!(out.get_pixel(16, 18).a, 255, "Portrait center must stay intact");
+        assert_eq!(
+            out.get_pixel(16, 25).a,
+            255,
+            "Portrait torso touching bottom edge must NOT be removed"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RemoveBgMode {
     #[default]
     BorderFlood,
+    SubjectSalience,
     GlobalColor,
     WhitePaper,
 }
 
 impl RemoveBgMode {
-    pub const ALL: [Self; 3] = [Self::BorderFlood, Self::GlobalColor, Self::WhitePaper];
+    pub const ALL: [Self; 4] = [
+        Self::BorderFlood,
+        Self::SubjectSalience,
+        Self::GlobalColor,
+        Self::WhitePaper,
+    ];
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::BorderFlood => "Smart Edge Flood (Photos & Subjects)",
+            Self::BorderFlood => "Smart Edge Flood (Clean Backdrops)",
+            Self::SubjectSalience => "Smart Subject Cutout (Complex Photos)",
             Self::GlobalColor => "Global Color Key (Logos & Chroma)",
             Self::WhitePaper => "White Paper to Alpha (Line Art)",
         }
@@ -298,6 +335,7 @@ pub struct RemoveBackgroundParams {
     pub softness: f32,
     pub choke: i32,
     pub defringe: f32,
+    pub invert_mask: bool,
 }
 
 impl Default for RemoveBackgroundParams {
@@ -306,10 +344,11 @@ impl Default for RemoveBackgroundParams {
             mode: RemoveBgMode::BorderFlood,
             auto_detect_border: true,
             key_color: ColorRgba::WHITE,
-            tolerance: 32.0,
-            softness: 14.0,
+            tolerance: 24.0,
+            softness: 10.0,
             choke: 0,
-            defringe: 0.55,
+            defringe: 0.45,
+            invert_mask: false,
         }
     }
 }
@@ -322,54 +361,40 @@ fn perceptual_rgb_dist(a: ColorRgba, b: ColorRgba) -> f32 {
     ((2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db) / 9.0).sqrt()
 }
 
-/// Samples opaque perimeter pixels and clusters them into up to 4 dominant background colors
-/// so slightly shaded studio backdrops or gradients are cleanly detected.
-pub fn detect_border_background_colors(src: &PixelBuffer) -> Vec<ColorRgba> {
-    let w = src.width as i32;
-    let h = src.height as i32;
-    if w <= 0 || h <= 0 {
-        return vec![ColorRgba::WHITE];
+/// Finds the tight bounding box `(min_x, min_y, max_x, max_y)` of opaque pixels (`a > 16`).
+fn opaque_content_bounds(src: &PixelBuffer) -> Option<(usize, usize, usize, usize)> {
+    let w = src.width as usize;
+    let h = src.height as usize;
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..h {
+        for x in 0..w {
+            if src.get_pixel(x as i32, y as i32).a > 16 {
+                found = true;
+                if x < min_x {
+                    min_x = x;
+                }
+                if x > max_x {
+                    max_x = x;
+                }
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
     }
+    found.then_some((min_x, min_y, max_x, max_y))
+}
 
-    let step_x = (w / 48).max(1);
-    let step_y = (h / 48).max(1);
-    let mut samples: Vec<ColorRgba> = Vec::new();
-
-    for x in (0..w).step_by(step_x as usize) {
-        let top = src.get_pixel(x, 0);
-        if top.a > 24 {
-            samples.push(top);
-        }
-        let bot = src.get_pixel(x, h - 1);
-        if bot.a > 24 {
-            samples.push(bot);
-        }
-    }
-    for y in (0..h).step_by(step_y as usize) {
-        let left = src.get_pixel(0, y);
-        if left.a > 24 {
-            samples.push(left);
-        }
-        let right = src.get_pixel(w - 1, y);
-        if right.a > 24 {
-            samples.push(right);
-        }
-    }
-    // Always include exact 4 corners
-    for (cx, cy) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
-        let px = src.get_pixel(cx, cy);
-        if px.a > 24 {
-            samples.push(px);
-        }
-    }
-
-    if samples.is_empty() {
-        return vec![ColorRgba::WHITE];
-    }
-
-    // Simple greedy clustering (radius ~26 in perceptual RGB) -> keep up to 4 most populated clusters
+fn cluster_colors(samples: &[(ColorRgba, usize)], radius: f32, max_clusters: usize) -> Vec<(ColorRgba, usize)> {
     let mut clusters: Vec<(f32, f32, f32, usize)> = Vec::new();
-    for s in samples {
+    for &(s, weight) in samples {
         let mut matched = false;
         for c in &mut clusters {
             let avg = ColorRgba::rgb(
@@ -377,31 +402,134 @@ pub fn detect_border_background_colors(src: &PixelBuffer) -> Vec<ColorRgba> {
                 (c.1 / c.3 as f32).round() as u8,
                 (c.2 / c.3 as f32).round() as u8,
             );
-            if perceptual_rgb_dist(s, avg) <= 26.0 {
-                c.0 += s.r as f32;
-                c.1 += s.g as f32;
-                c.2 += s.b as f32;
-                c.3 += 1;
+            if perceptual_rgb_dist(s, avg) <= radius {
+                c.0 += s.r as f32 * weight as f32;
+                c.1 += s.g as f32 * weight as f32;
+                c.2 += s.b as f32 * weight as f32;
+                c.3 += weight;
                 matched = true;
                 break;
             }
         }
-        if !matched && clusters.len() < 12 {
-            clusters.push((s.r as f32, s.g as f32, s.b as f32, 1));
+        if !matched && clusters.len() < 16 {
+            clusters.push((
+                s.r as f32 * weight as f32,
+                s.g as f32 * weight as f32,
+                s.b as f32 * weight as f32,
+                weight,
+            ));
+        }
+    }
+    clusters.sort_by(|a, b| b.3.cmp(&a.3));
+    clusters
+        .into_iter()
+        .take(max_clusters)
+        .map(|c| {
+            (
+                ColorRgba::rgb(
+                    (c.0 / c.3 as f32).round() as u8,
+                    (c.1 / c.3 as f32).round() as u8,
+                    (c.2 / c.3 as f32).round() as u8,
+                ),
+                c.3,
+            )
+        })
+        .collect()
+}
+
+fn detect_center_subject_colors(
+    src: &PixelBuffer,
+    bounds: (usize, usize, usize, usize),
+) -> Vec<ColorRgba> {
+    let (min_x, min_y, max_x, max_y) = bounds;
+    let bw = max_x.saturating_sub(min_x) + 1;
+    let bh = max_y.saturating_sub(min_y) + 1;
+    let x0 = min_x + bw * 30 / 100;
+    let x1 = (min_x + bw * 70 / 100).max(x0 + 1).min(max_x + 1);
+    let y0 = min_y + bh * 25 / 100;
+    let y1 = (min_y + bh * 75 / 100).max(y0 + 1).min(max_y + 1);
+    let step_x = ((x1 - x0) / 16).max(1);
+    let step_y = ((y1 - y0) / 16).max(1);
+
+    let mut samples = Vec::new();
+    for y in (y0..y1).step_by(step_y) {
+        for x in (x0..x1).step_by(step_x) {
+            let px = src.get_pixel(x as i32, y as i32);
+            if px.a > 24 {
+                samples.push((px, 1));
+            }
+        }
+    }
+    cluster_colors(&samples, 22.0, 5)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+}
+
+/// Samples the upper perimeter & corners of the **actual opaque image bounding box**
+/// (ignoring empty transparent canvas padding and avoiding the bottom-center where
+/// portrait/product subjects usually touch the edge).
+pub fn detect_border_background_colors(src: &PixelBuffer) -> Vec<ColorRgba> {
+    let Some((min_x, min_y, max_x, max_y)) = opaque_content_bounds(src) else {
+        return vec![ColorRgba::WHITE];
+    };
+    let bw = max_x.saturating_sub(min_x) + 1;
+    let bh = max_y.saturating_sub(min_y) + 1;
+    let step_x = (bw / 36).max(1);
+    let step_y = (bh / 36).max(1);
+
+    let mut samples: Vec<(ColorRgba, usize)> = Vec::new();
+
+    // Top edge (weight 2)
+    for x in (min_x..=max_x).step_by(step_x) {
+        let px = src.get_pixel(x as i32, min_y as i32);
+        if px.a > 24 {
+            samples.push((px, 2));
+        }
+    }
+    // Upper 70% of left & right edges (weight 2) — avoids bottom-touching subjects
+    let side_max_y = min_y + (bh * 70 / 100).max(1).min(bh - 1);
+    for y in (min_y..=side_max_y).step_by(step_y) {
+        let left = src.get_pixel(min_x as i32, y as i32);
+        if left.a > 24 {
+            samples.push((left, 2));
+        }
+        let right = src.get_pixel(max_x as i32, y as i32);
+        if right.a > 24 {
+            samples.push((right, 2));
+        }
+    }
+    // Strong weight on exact top-left and top-right corners (weight 5)
+    for (cx, cy) in [(min_x, min_y), (max_x, min_y)] {
+        let px = src.get_pixel(cx as i32, cy as i32);
+        if px.a > 24 {
+            samples.push((px, 5));
+        }
+    }
+    // Mild weight on bottom-left and bottom-right corners only (weight 1)
+    for (cx, cy) in [(min_x, max_y), (max_x, max_y)] {
+        let px = src.get_pixel(cx as i32, cy as i32);
+        if px.a > 24 {
+            samples.push((px, 1));
         }
     }
 
-    clusters.sort_by(|a, b| b.3.cmp(&a.3));
-    let total: usize = clusters.iter().map(|c| c.3).sum();
-    let min_count = (total / 16).max(1);
-    let mut out = Vec::new();
-    for c in clusters.into_iter().take(4) {
-        if c.3 >= min_count || out.is_empty() {
-            out.push(ColorRgba::rgb(
-                (c.0 / c.3 as f32).round() as u8,
-                (c.1 / c.3 as f32).round() as u8,
-                (c.2 / c.3 as f32).round() as u8,
-            ));
+    if samples.is_empty() {
+        return vec![ColorRgba::WHITE];
+    }
+
+    let clusters = cluster_colors(&samples, 18.0, 3);
+    if clusters.is_empty() {
+        return vec![ColorRgba::WHITE];
+    }
+
+    // Keep the dominant background cluster, plus at most 1 secondary cluster if it represents
+    // >= 22% of the perimeter (handles gentle gradients without accidentally grabbing subject colors).
+    let total_w: usize = clusters.iter().map(|c| c.1).sum();
+    let mut out = vec![clusters[0].0];
+    if let Some(&(sec_col, sec_w)) = clusters.get(1) {
+        if sec_w * 100 >= total_w * 22 {
+            out.push(sec_col);
         }
     }
     out
@@ -415,6 +543,11 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
     if w == 0 || h == 0 {
         return PixelBuffer::new(src.width, src.height);
     }
+
+    let Some(bounds) = opaque_content_bounds(src) else {
+        return PixelBuffer::new(src.width, src.height);
+    };
+    let (min_x, min_y, max_x, max_y) = bounds;
 
     let tol = params.tolerance.clamp(1.0, 180.0);
     let soft = params.softness.clamp(0.0, 80.0);
@@ -438,16 +571,25 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
         (best_d, best_c)
     };
 
-    // Foreground retention mask in [0.0, 1.0] (1.0 = keep, 0.0 = remove)
+    // Foreground retention mask in [0.0, 1.0] (1.0 = keep subject, 0.0 = remove background)
     let mut keep = vec![1.0_f32; w * h];
     let mut nearest_bg_col = vec![bg_colors[0]; w * h];
+
+    // Transparent padding outside content stays 0.0
+    for y in 0..h {
+        for x in 0..w {
+            if src.get_pixel(x as i32, y as i32).a == 0 {
+                keep[y * w + x] = 0.0;
+            }
+        }
+    }
 
     match params.mode {
         RemoveBgMode::WhitePaper => {
             let white_thresh = (255.0 - tol).clamp(10.0, 254.0);
             let low_thresh = (white_thresh - soft.max(1.0)).clamp(0.0, white_thresh - 1.0);
-            for y in 0..h {
-                for x in 0..w {
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
                     let idx = y * w + x;
                     let px = src.get_pixel(x as i32, y as i32);
                     if px.a == 0 {
@@ -458,7 +600,6 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                     let max_c = px.r.max(px.g).max(px.b) as f32;
                     let min_c = px.r.min(px.g).min(px.b) as f32;
                     let chroma = max_c - min_c;
-                    // Paper is bright AND low-chroma; colored ink stays visible even if light
                     let effective_luma = (luma - chroma * 0.55).clamp(0.0, 255.0);
                     let k = if effective_luma >= white_thresh {
                         0.0
@@ -474,8 +615,8 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
             }
         }
         RemoveBgMode::GlobalColor => {
-            for y in 0..h {
-                for x in 0..w {
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
                     let idx = y * w + x;
                     let px = src.get_pixel(x as i32, y as i32);
                     if px.a == 0 {
@@ -498,6 +639,7 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
         RemoveBgMode::BorderFlood => {
             let mut visited = vec![false; w * h];
             let mut queue: Vec<(usize, usize)> = Vec::with_capacity((w + h) * 4);
+            let step_barrier = (tol * 0.9 + 12.0).clamp(16.0, 95.0);
 
             let mut try_seed = |x: usize, y: usize| {
                 let idx = y * w + x;
@@ -505,21 +647,25 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                     return;
                 }
                 let px = src.get_pixel(x as i32, y as i32);
+                if px.a <= 8 {
+                    return;
+                }
                 let (d, bg_c) = nearest_bg(px);
                 nearest_bg_col[idx] = bg_c;
-                if px.a <= 8 || d <= max_dist {
+                if d <= max_dist {
                     visited[idx] = true;
                     queue.push((x, y));
                 }
             };
 
-            for x in 0..w {
-                try_seed(x, 0);
-                try_seed(x, h - 1);
+            // Seed strictly from the opaque image's perimeter (top, left, right, bottom)
+            for x in min_x..=max_x {
+                try_seed(x, min_y);
+                try_seed(x, max_y);
             }
-            for y in 0..h {
-                try_seed(0, y);
-                try_seed(w - 1, y);
+            for y in min_y..=max_y {
+                try_seed(min_x, y);
+                try_seed(max_x, y);
             }
 
             let mut head = 0usize;
@@ -531,7 +677,7 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                 let (d, bg_c) = nearest_bg(c_px);
                 nearest_bg_col[c_idx] = bg_c;
 
-                keep[c_idx] = if c_px.a <= 8 || d <= tol {
+                keep[c_idx] = if d <= tol {
                     0.0
                 } else if soft <= 0.01 || d >= max_dist {
                     1.0
@@ -540,16 +686,16 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                     t * t * (3.0 - 2.0 * t)
                 };
 
-                // Only continue flooding through pixels that are predominantly background
-                if keep[c_idx] > 0.65 {
+                // Stop expanding once we hit the subject boundary
+                if keep[c_idx] > 0.55 {
                     continue;
                 }
 
                 let neighbors = [
-                    (cx.wrapping_sub(1), cy, cx > 0),
-                    (cx + 1, cy, cx + 1 < w),
-                    (cx, cy.wrapping_sub(1), cy > 0),
-                    (cx, cy + 1, cy + 1 < h),
+                    (cx.wrapping_sub(1), cy, cx > min_x),
+                    (cx + 1, cy, cx < max_x),
+                    (cx, cy.wrapping_sub(1), cy > min_y),
+                    (cx, cy + 1, cy < max_y),
                 ];
                 for (nx, ny, valid) in neighbors {
                     if !valid {
@@ -560,12 +706,113 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                         continue;
                     }
                     let n_px = src.get_pixel(nx as i32, ny as i32);
+                    if n_px.a <= 8 {
+                        continue;
+                    }
                     let (nd, n_bg) = nearest_bg(n_px);
+                    let local_jump = perceptual_rgb_dist(c_px, n_px);
                     nearest_bg_col[n_idx] = n_bg;
-                    if n_px.a <= 8 || nd <= max_dist {
+                    if nd <= max_dist && local_jump <= step_barrier {
                         visited[n_idx] = true;
                         queue.push((nx, ny));
                     }
+                }
+            }
+        }
+        RemoveBgMode::SubjectSalience => {
+            // Compare background border model vs center subject model with spatial center prior,
+            // then flood-remove only border-connected background pixels so the subject stays solid.
+            let fg_colors = detect_center_subject_colors(src, bounds);
+            let bw = (max_x - min_x + 1) as f32;
+            let bh = (max_y - min_y + 1) as f32;
+            let cx_mid = min_x as f32 + bw * 0.5;
+            let cy_mid = min_y as f32 + bh * 0.55;
+
+            let mut bg_prob = vec![0.0_f32; w * h];
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let idx = y * w + x;
+                    let px = src.get_pixel(x as i32, y as i32);
+                    if px.a <= 8 {
+                        bg_prob[idx] = 1.0;
+                        continue;
+                    }
+                    let (d_bg, bg_c) = nearest_bg(px);
+                    nearest_bg_col[idx] = bg_c;
+                    let d_fg = fg_colors
+                        .iter()
+                        .map(|&fc| perceptual_rgb_dist(px, fc))
+                        .fold(f32::MAX, f32::min);
+
+                    // Elliptical distance from center (0 at center, ~1 at edges)
+                    let nx = (x as f32 - cx_mid) / (bw * 0.5).max(1.0);
+                    let ny = (y as f32 - cy_mid) / (bh * 0.55).max(1.0);
+                    let edge_bias = ((nx * nx + ny * ny).sqrt() - 0.55).clamp(-0.4, 0.8) * 18.0;
+
+                    // Higher score => more likely background
+                    let bg_score = (d_fg - d_bg) + edge_bias + (tol - 24.0) * 1.1;
+                    let soft_w = soft.max(6.0);
+                    bg_prob[idx] = ((bg_score + soft_w) / (2.0 * soft_w)).clamp(0.0, 1.0);
+                }
+            }
+
+            // Flood-fill from bounding-box perimeter through pixels with bg_prob >= 0.45
+            let mut visited = vec![false; w * h];
+            let mut queue: Vec<(usize, usize)> = Vec::with_capacity((w + h) * 4);
+            let mut seed = |x: usize, y: usize| {
+                let idx = y * w + x;
+                if !visited[idx] && bg_prob[idx] >= 0.45 {
+                    visited[idx] = true;
+                    queue.push((x, y));
+                }
+            };
+            for x in min_x..=max_x {
+                seed(x, min_y);
+                seed(x, max_y);
+            }
+            for y in min_y..=max_y {
+                seed(min_x, y);
+                seed(max_x, y);
+            }
+
+            let mut head = 0usize;
+            while head < queue.len() {
+                let (cx, cy) = queue[head];
+                head += 1;
+                let idx = cy * w + cx;
+                let p = bg_prob[idx];
+                keep[idx] = if p >= 0.72 {
+                    0.0
+                } else {
+                    ((0.72 - p) / 0.27).clamp(0.0, 1.0)
+                };
+                if keep[idx] > 0.55 {
+                    continue;
+                }
+                for (nx, ny, valid) in [
+                    (cx.wrapping_sub(1), cy, cx > min_x),
+                    (cx + 1, cy, cx < max_x),
+                    (cx, cy.wrapping_sub(1), cy > min_y),
+                    (cx, cy + 1, cy < max_y),
+                ] {
+                    if valid {
+                        let n_idx = ny * w + nx;
+                        if !visited[n_idx] && bg_prob[n_idx] >= 0.45 {
+                            visited[n_idx] = true;
+                            queue.push((nx, ny));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if params.invert_mask {
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let idx = y * w + x;
+                if src.get_pixel(x as i32, y as i32).a > 0 {
+                    keep[idx] = 1.0 - keep[idx];
                 }
             }
         }
@@ -578,13 +825,13 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
         let mut cur = keep;
         for _ in 0..passes {
             let mut next = cur.clone();
-            for y in 0..h {
-                for x in 0..w {
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
                     let mut val = cur[y * w + x];
                     for dy in -1_i32..=1 {
                         for dx in -1_i32..=1 {
-                            let nx = (x as i32 + dx).clamp(0, w as i32 - 1) as usize;
-                            let ny = (y as i32 + dy).clamp(0, h as i32 - 1) as usize;
+                            let nx = (x as i32 + dx).clamp(min_x as i32, max_x as i32) as usize;
+                            let ny = (y as i32 + dy).clamp(min_y as i32, max_y as i32) as usize;
                             let nv = cur[ny * w + nx];
                             val = if erode { val.min(nv) } else { val.max(nv) };
                         }
@@ -600,8 +847,8 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
     // Compose output RGBA + color decontamination (de-fringe) on semi-transparent boundary pixels
     let defringe = params.defringe.clamp(0.0, 1.0);
     let mut out = PixelBuffer::new(src.width, src.height);
-    for y in 0..h {
-        for x in 0..w {
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
             let idx = y * w + x;
             let px = src.get_pixel(x as i32, y as i32);
             let k = keep[idx].clamp(0.0, 1.0);
