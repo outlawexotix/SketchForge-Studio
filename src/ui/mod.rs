@@ -1,3 +1,4 @@
+pub mod brush_icons;
 pub mod brush_panel;
 pub mod canvas_viewport;
 pub mod color_panel;
