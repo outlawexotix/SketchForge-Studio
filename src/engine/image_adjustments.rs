@@ -336,6 +336,8 @@ pub struct RemoveBackgroundParams {
     pub choke: i32,
     pub defringe: f32,
     pub invert_mask: bool,
+    /// Optional painted scribbles: `1` = Keep Subject (Green), `2` = Remove Background (Red), `0` = Unmarked.
+    pub guide_strokes: Vec<u8>,
 }
 
 impl Default for RemoveBackgroundParams {
@@ -349,6 +351,7 @@ impl Default for RemoveBackgroundParams {
             choke: 0,
             defringe: 0.45,
             invert_mask: false,
+            guide_strokes: Vec::new(),
         }
     }
 }
@@ -814,6 +817,17 @@ pub fn remove_background(src: &PixelBuffer, params: &RemoveBackgroundParams) -> 
                 if src.get_pixel(x as i32, y as i32).a > 0 {
                     keep[idx] = 1.0 - keep[idx];
                 }
+            }
+        }
+    }
+
+    // Apply interactive brush-guided Keep (1) / Remove (2) scribbles as hard foreground/background overrides
+    if params.guide_strokes.len() == w * h {
+        for idx in 0..(w * h) {
+            match params.guide_strokes[idx] {
+                1 => keep[idx] = 1.0,
+                2 => keep[idx] = 0.0,
+                _ => {}
             }
         }
     }

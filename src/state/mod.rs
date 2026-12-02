@@ -7,6 +7,9 @@ use crate::engine::brush_presets::{
     create_diy_brush, factory_brushes, parse_brush_pack, serialize_brush_pack,
 };
 use crate::engine::color_engine::{builtin_color_palettes, extract_palette_from_buffer};
+use crate::engine::comic_tools::{
+    render_speech_bubble, render_speed_lines, SpeechBubbleParams, SpeedLinesParams,
+};
 use crate::engine::compositor::{
     composite_document, flatten_layers, merge_layer_down, rasterize_fx_layer,
 };
@@ -25,6 +28,7 @@ use crate::engine::guides::create_default_guide_config;
 use crate::engine::image_adjustments::{
     apply_image_adjustments, remove_background, RemoveBackgroundParams,
 };
+use crate::engine::liquify::LiquifyMode;
 use crate::engine::persistence::{
     clear_autosave_snapshot, default_autosave_dir, ensure_sfb_filename, export_preferences_backup,
     import_preferences_backup, load_autosave_snapshot, save_autosave_snapshot,
@@ -97,6 +101,7 @@ pub enum ActiveDialog {
     Preferences,
     MacroLoop,
     Recovery,
+    ComicTools,
     CheckForUpdates,
     About,
 }
@@ -115,6 +120,9 @@ pub struct PanelVisibility {
     pub custom_colors: bool,
     pub flipbook: bool,
     pub plugins: bool,
+    pub reference_window: bool,
+    pub navigator: bool,
+    pub ai_assistant: bool,
 }
 
 impl Default for PanelVisibility {
@@ -132,6 +140,9 @@ impl Default for PanelVisibility {
             custom_colors: false,
             flipbook: false,
             plugins: false,
+            reference_window: false,
+            navigator: false,
+            ai_assistant: false,
         }
     }
 }
@@ -270,6 +281,15 @@ pub struct StudioState {
     pub draw_style: DrawStyle,
     pub steady_stroke: f32,
     pub predictive_level: f32,
+    pub lazy_rope_radius: f32,
+    pub quick_shape_enabled: bool,
+    pub liquify_mode: LiquifyMode,
+    pub liquify_radius: f32,
+    pub liquify_strength: f32,
+    pub editing_layer_mask: bool,
+    pub grayscale_proof: bool,
+    pub remove_bg_brush_mode: u8,
+    pub remove_bg_brush_radius: f32,
     pub transparent_color: bool,
     pub flood_tolerance: u8,
     pub flood_sample_all: bool,
@@ -425,6 +445,15 @@ impl StudioState {
             draw_style: DrawStyle::Freehand,
             steady_stroke: 0.0,
             predictive_level: 0.0,
+            lazy_rope_radius: 0.0,
+            quick_shape_enabled: true,
+            liquify_mode: LiquifyMode::Push,
+            liquify_radius: 56.0,
+            liquify_strength: 0.55,
+            editing_layer_mask: false,
+            grayscale_proof: false,
+            remove_bg_brush_mode: 0,
+            remove_bg_brush_radius: 22.0,
             transparent_color: false,
             flood_tolerance: 24,
             flood_sample_all: false,
@@ -664,13 +693,139 @@ impl StudioState {
 
         let idx = self.active_layer_index()?;
         let layer = self.doc.layers.get_mut(idx)?;
-        if layer.locked || layer.kind != LayerKind::Raster {
+        if layer.locked {
+            return None;
+        }
+        if self.editing_layer_mask {
+            if layer.mask.is_none() {
+                layer.mask = Some(PixelBuffer::new_filled(w, h, ColorRgba::WHITE));
+            }
+            return layer.mask.as_mut();
+        }
+        if layer.kind != LayerKind::Raster {
             return None;
         }
         if layer.buffer.is_none() {
             layer.buffer = Some(PixelBuffer::new(w, h));
         }
         layer.buffer.as_mut()
+    }
+
+    /// Composites only layers marked `is_reference == true` for Reference-Layer Auto-Fill.
+    pub fn reference_layers_composite(&self) -> Option<PixelBuffer> {
+        let ref_layers: Vec<LayerNode> = self
+            .doc
+            .layers
+            .iter()
+            .filter(|l| l.visible && l.is_reference)
+            .cloned()
+            .collect();
+        if ref_layers.is_empty() {
+            return None;
+        }
+        Some(composite_document(
+            &ref_layers,
+            self.doc.width,
+            self.doc.height,
+            ColorRgba::TRANSPARENT,
+            false,
+            self.flipbook.current_frame,
+        ))
+    }
+
+    pub fn add_speech_bubble_layer(&mut self, params: &SpeechBubbleParams) {
+        self.push_undo();
+        let buf = render_speech_bubble(self.doc.width, self.doc.height, params);
+        let id = self.next_layer_id("bubble");
+        let node = LayerNode {
+            id: id.clone(),
+            name: format!("Bubble: {}", params.style.display_name()),
+            kind: LayerKind::Raster,
+            buffer: Some(buf),
+            ..Default::default()
+        };
+        let insert_at = self
+            .active_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(self.doc.layers.len());
+        self.doc.layers.insert(insert_at, node);
+        self.doc.active_layer_id = Some(id);
+        self.doc.dirty = true;
+        self.composite_dirty = true;
+        self.show_toast("Added comic speech bubble layer");
+    }
+
+    pub fn add_speed_lines_layer(&mut self, params: &SpeedLinesParams) {
+        self.push_undo();
+        let buf = render_speed_lines(self.doc.width, self.doc.height, params);
+        let id = self.next_layer_id("speedlines");
+        let node = LayerNode {
+            id: id.clone(),
+            name: format!("Speed Lines ({})", params.mode.display_name()),
+            kind: LayerKind::Raster,
+            buffer: Some(buf),
+            ..Default::default()
+        };
+        let insert_at = self
+            .active_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(self.doc.layers.len());
+        self.doc.layers.insert(insert_at, node);
+        self.doc.active_layer_id = Some(id);
+        self.doc.dirty = true;
+        self.composite_dirty = true;
+        self.show_toast("Added manga speed lines layer");
+    }
+
+    pub fn add_image_buffer_as_layer(&mut self, name: &str, decoded: PixelBuffer) {
+        self.push_undo();
+        self.flipbook.enabled = false;
+        self.is_playing_flipbook = false;
+        self.clear_interactive_sessions();
+
+        let w = self.doc.width;
+        let h = self.doc.height;
+        let placed = if decoded.width == w && decoded.height == h {
+            decoded
+        } else {
+            let scale = (w as f32 / decoded.width.max(1) as f32)
+                .min(h as f32 / decoded.height.max(1) as f32)
+                .min(1.0);
+            let rw = ((decoded.width as f32 * scale).round() as u32).clamp(1, w);
+            let rh = ((decoded.height as f32 * scale).round() as u32).clamp(1, h);
+            let resized = if rw == decoded.width && rh == decoded.height {
+                decoded
+            } else {
+                decoded.resample(rw, rh, ResampleFilter::Bilinear)
+            };
+            let mut canvas_buf = PixelBuffer::new(w, h);
+            let ox = ((w as i32 - rw as i32) / 2).max(0);
+            let oy = ((h as i32 - rh as i32) / 2).max(0);
+            for y in 0..rh as i32 {
+                for x in 0..rw as i32 {
+                    canvas_buf.set_pixel(ox + x, oy + y, resized.get_pixel(x, y));
+                }
+            }
+            canvas_buf
+        };
+
+        let id = self.next_layer_id("ai");
+        let node = LayerNode {
+            id: id.clone(),
+            name: name.to_string(),
+            kind: LayerKind::Raster,
+            buffer: Some(placed),
+            ..Default::default()
+        };
+        let insert_at = self
+            .active_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(self.doc.layers.len());
+        self.doc.layers.insert(insert_at, node);
+        self.doc.active_layer_id = Some(id);
+        self.doc.dirty = true;
+        self.composite_dirty = true;
+        self.show_toast(format!("Added layer '{name}'"));
     }
 
     // -------------------------------------------------------------------------
@@ -2453,7 +2608,18 @@ impl StudioState {
             self.composite.width as usize,
             self.composite.height as usize,
         ];
-        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, &self.composite.data);
+        let color_img = if self.grayscale_proof {
+            let mut gray = Vec::with_capacity(self.composite.data.len());
+            for px in self.composite.data.chunks_exact(4) {
+                let y = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                gray.extend_from_slice(&[y, y, y, px[3]]);
+            }
+            egui::ColorImage::from_rgba_unmultiplied(size, &gray)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, &self.composite.data)
+        };
         let opts = if self.pixel_preview {
             egui::TextureOptions::NEAREST
         } else {
@@ -2565,6 +2731,16 @@ impl StudioState {
                 self.active_tool = ToolId::SelectMagicWand;
             } else if input.key_pressed(egui::Key::T) {
                 self.active_tool = ToolId::Text;
+            } else if input.key_pressed(egui::Key::Q) {
+                self.active_tool = ToolId::Liquify;
+            } else if input.key_pressed(egui::Key::V) {
+                self.grayscale_proof = !self.grayscale_proof;
+                self.composite_dirty = true;
+                self.show_toast(if self.grayscale_proof {
+                    "Grayscale Value Check ON"
+                } else {
+                    "Grayscale Value Check OFF"
+                });
             } else if input.key_pressed(egui::Key::C) {
                 self.begin_crop_session();
             } else if input.key_pressed(egui::Key::H) {

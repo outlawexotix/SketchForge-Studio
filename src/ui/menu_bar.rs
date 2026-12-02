@@ -320,6 +320,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.active_dialog = ActiveDialog::TextEditor;
                         ui.close_menu();
                     }
+                    if ui.button("Comic Speech Bubble & Speed Lines...").clicked() {
+                        state.active_dialog = ActiveDialog::ComicTools;
+                        ui.close_menu();
+                    }
                     if ui.button("Add Image as Layer...").clicked() {
                         state.import_image_as_layer_dialog();
                         ui.close_menu();
@@ -377,6 +381,8 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                             FxKind::Blur => "Blur",
                             FxKind::Pixelate => "Pixelate",
                             FxKind::Emboss => "Emboss",
+                            FxKind::GradientMap => "Gradient Map",
+                            FxKind::Levels => "Levels / Tone Curve",
                         };
                         if ui.button(format!("+ {label}")).clicked() {
                             let fx = FxLayerData::default_for(kind);
@@ -446,6 +452,12 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                     {
                         state.composite_dirty = true;
                     }
+                    if ui
+                        .checkbox(&mut state.grayscale_proof, "Grayscale Value Check  (V)")
+                        .changed()
+                    {
+                        state.composite_dirty = true;
+                    }
                     ui.checkbox(&mut state.preferences.show_grid, "Show Pixel Grid");
                     ui.checkbox(&mut state.preferences.show_rulers, "Show Canvas Rulers");
                     ui.separator();
@@ -502,6 +514,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                     ui.checkbox(&mut state.panels.custom_colors, "Custom Colors & Reference");
                     ui.checkbox(&mut state.panels.flipbook, "FlipBook Timeline");
                     ui.checkbox(&mut state.panels.plugins, "Plugins Panel");
+                    ui.separator();
+                    ui.checkbox(&mut state.panels.reference_window, "Reference Pinboard");
+                    ui.checkbox(&mut state.panels.navigator, "Navigator Minimap");
+                    ui.checkbox(&mut state.panels.ai_assistant, "AI & MCP Studio Assistant");
                 });
 
                 // ---- HELP ----

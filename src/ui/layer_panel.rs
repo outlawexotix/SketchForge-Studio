@@ -191,6 +191,38 @@ pub fn show_layer_panel(
                             layer.clipping_mask = !layer.clipping_mask;
                             dirty_composite = true;
                         }
+                        if ui
+                            .selectable_label(layer.is_reference, "Ref")
+                            .on_hover_text("Mark as Reference Layer for Auto-Fill boundaries")
+                            .clicked()
+                        {
+                            layer.is_reference = !layer.is_reference;
+                        }
+                        if ui
+                            .selectable_label(state.editing_layer_mask, "Edit Mask")
+                            .on_hover_text("Paint directly on this layer's Alpha Mask (White=Show, Eraser=Hide)")
+                            .clicked()
+                        {
+                            state.editing_layer_mask = !state.editing_layer_mask;
+                            if state.editing_layer_mask && layer.mask.is_none() {
+                                layer.mask = Some(crate::types::PixelBuffer::new_filled(
+                                    state.doc.width,
+                                    state.doc.height,
+                                    ColorRgba::WHITE,
+                                ));
+                                dirty_composite = true;
+                            }
+                        }
+                        if layer.mask.is_some()
+                            && ui
+                                .small_button("×Mask")
+                                .on_hover_text("Remove layer alpha mask")
+                                .clicked()
+                        {
+                            layer.mask = None;
+                            state.editing_layer_mask = false;
+                            dirty_composite = true;
+                        }
 
                         egui::ComboBox::from_id_salt("sf_layer_alpha_mask")
                             .width(86.0)
@@ -436,6 +468,24 @@ pub fn show_layer_panel(
                                             "Blending Layer: {}",
                                             layer.blend_mode.display_name()
                                         ));
+                                    }
+                                    if layer.is_reference {
+                                        ui.label(
+                                            egui::RichText::new("[REF]")
+                                                .color(egui::Color32::from_rgb(100, 235, 195))
+                                                .small()
+                                                .strong(),
+                                        )
+                                        .on_hover_text("Reference Layer (Paint Bucket fills inside these lines)");
+                                    }
+                                    if layer.mask.is_some() {
+                                        ui.label(
+                                            egui::RichText::new("[MSK]")
+                                                .color(egui::Color32::from_rgb(235, 175, 110))
+                                                .small()
+                                                .strong(),
+                                        )
+                                        .on_hover_text("Layer has an Alpha Mask");
                                     }
 
                                     // Layer name / inline rename
@@ -1100,6 +1150,55 @@ pub fn show_fx_inspector_controls(ui: &mut egui::Ui, fx: &mut FxLayerData) -> bo
             changed |= ui.add(egui::Slider::new(angle_deg, 0.0..=360.0).text("Light Angle (°)")).changed();
             changed |= ui.add(egui::Slider::new(strength, 0.1..=5.0).text("Strength")).changed();
             changed |= ui.add(egui::Slider::new(height, 0.5..=8.0).text("Height")).changed();
+        }
+        FxLayerData::GradientMap {
+            shadow,
+            midtone,
+            highlight,
+            intensity,
+        } => {
+            ui.label(egui::RichText::new("Gradient Map (Luminance Recolor)").weak().small());
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Sunset").clicked() {
+                    *shadow = ColorRgba::rgb(22, 18, 56);
+                    *midtone = ColorRgba::rgb(215, 72, 108);
+                    *highlight = ColorRgba::rgb(255, 232, 148);
+                    changed = true;
+                }
+                if ui.small_button("Cyber").clicked() {
+                    *shadow = ColorRgba::rgb(10, 12, 34);
+                    *midtone = ColorRgba::rgb(160, 35, 195);
+                    *highlight = ColorRgba::rgb(70, 240, 255);
+                    changed = true;
+                }
+                if ui.small_button("Sepia").clicked() {
+                    *shadow = ColorRgba::rgb(32, 20, 14);
+                    *midtone = ColorRgba::rgb(148, 104, 68);
+                    *highlight = ColorRgba::rgb(246, 232, 202);
+                    changed = true;
+                }
+            });
+            changed |= edit_color_rgba(ui, "Shadows:", shadow);
+            changed |= edit_color_rgba(ui, "Midtones:", midtone);
+            changed |= edit_color_rgba(ui, "Highlights:", highlight);
+            changed |= ui.add(egui::Slider::new(intensity, 0.0..=1.0).text("Intensity")).changed();
+        }
+        FxLayerData::Levels {
+            black_in,
+            gamma,
+            white_in,
+            black_out,
+            white_out,
+        } => {
+            ui.label(egui::RichText::new("Levels / Tone Curve").weak().small());
+            changed |= ui.add(egui::Slider::new(black_in, 0.0..=0.95).text("Black Input")).changed();
+            changed |= ui.add(egui::Slider::new(gamma, 0.2..=3.5).text("Midtone Gamma")).changed();
+            changed |= ui.add(egui::Slider::new(white_in, 0.05..=1.0).text("White Input")).changed();
+            if *white_in <= *black_in + 0.02 {
+                *white_in = (*black_in + 0.02).min(1.0);
+            }
+            changed |= ui.add(egui::Slider::new(black_out, 0.0..=1.0).text("Black Output")).changed();
+            changed |= ui.add(egui::Slider::new(white_out, 0.0..=1.0).text("White Output")).changed();
         }
     }
     changed

@@ -45,7 +45,9 @@ pub fn fx_replaces_below(fx: &FxLayerData) -> bool {
         | FxLayerData::Halftone { .. }
         | FxLayerData::Blur { .. }
         | FxLayerData::Pixelate { .. }
-        | FxLayerData::Emboss { .. } => true,
+        | FxLayerData::Emboss { .. }
+        | FxLayerData::GradientMap { .. }
+        | FxLayerData::Levels { .. } => true,
     }
 }
 
@@ -143,6 +145,26 @@ pub fn render_fx_layer(
             strength,
             height,
         } => render_emboss(source_below, *angle_deg, *strength, *height),
+        FxLayerData::GradientMap {
+            shadow,
+            midtone,
+            highlight,
+            intensity,
+        } => render_gradient_map(source_below, *shadow, *midtone, *highlight, *intensity),
+        FxLayerData::Levels {
+            black_in,
+            gamma,
+            white_in,
+            black_out,
+            white_out,
+        } => render_levels(
+            source_below,
+            *black_in,
+            *gamma,
+            *white_in,
+            *black_out,
+            *white_out,
+        ),
     }
 }
 
@@ -1151,6 +1173,78 @@ fn render_emboss(src: &PixelBuffer, angle_deg: f32, strength: f32, height: f32) 
     out
 }
 
+fn render_gradient_map(
+    src: &PixelBuffer,
+    shadow: ColorRgba,
+    midtone: ColorRgba,
+    highlight: ColorRgba,
+    intensity: f32,
+) -> PixelBuffer {
+    let mut out = PixelBuffer::new(src.width, src.height);
+    let mix = intensity.clamp(0.0, 1.0);
+    for y in 0..src.height as i32 {
+        for x in 0..src.width as i32 {
+            let px = src.get_pixel(x, y);
+            if px.a == 0 {
+                continue;
+            }
+            let lum = luma(px).clamp(0.0, 1.0);
+            let (c0, c1, t) = if lum < 0.5 {
+                (shadow, midtone, lum * 2.0)
+            } else {
+                (midtone, highlight, (lum - 0.5) * 2.0)
+            };
+            let mr = c0.r as f32 + (c1.r as f32 - c0.r as f32) * t;
+            let mg = c0.g as f32 + (c1.g as f32 - c0.g as f32) * t;
+            let mb = c0.b as f32 + (c1.b as f32 - c0.b as f32) * t;
+            let r = (px.r as f32 * (1.0 - mix) + mr * mix).round().clamp(0.0, 255.0) as u8;
+            let g = (px.g as f32 * (1.0 - mix) + mg * mix).round().clamp(0.0, 255.0) as u8;
+            let b = (px.b as f32 * (1.0 - mix) + mb * mix).round().clamp(0.0, 255.0) as u8;
+            out.set_pixel(x, y, ColorRgba::new(r, g, b, px.a));
+        }
+    }
+    out
+}
+
+fn render_levels(
+    src: &PixelBuffer,
+    black_in: f32,
+    gamma: f32,
+    white_in: f32,
+    black_out: f32,
+    white_out: f32,
+) -> PixelBuffer {
+    let mut out = PixelBuffer::new(src.width, src.height);
+    let bi = black_in.clamp(0.0, 0.98);
+    let wi = white_in.clamp(bi + 0.01, 1.0);
+    let inv_range = 1.0 / (wi - bi);
+    let inv_gamma = 1.0 / gamma.clamp(0.1, 5.0);
+    let bo = black_out.clamp(0.0, 1.0);
+    let wo = white_out.clamp(0.0, 1.0);
+
+    let map_ch = |v: u8| -> u8 {
+        let f = v as f32 / 255.0;
+        let norm = ((f - bi) * inv_range).clamp(0.0, 1.0);
+        let curved = norm.powf(inv_gamma);
+        to_u8(bo + curved * (wo - bo))
+    };
+
+    for y in 0..src.height as i32 {
+        for x in 0..src.width as i32 {
+            let px = src.get_pixel(x, y);
+            if px.a == 0 {
+                continue;
+            }
+            out.set_pixel(
+                x,
+                y,
+                ColorRgba::new(map_ch(px.r), map_ch(px.g), map_ch(px.b), px.a),
+            );
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,8 +1261,8 @@ mod tests {
     }
 
     #[test]
-    fn fx_registry_has_all_9_kinds() {
-        assert_eq!(ALL_FX_KINDS.len(), 9);
+    fn fx_registry_has_all_11_kinds() {
+        assert_eq!(ALL_FX_KINDS.len(), 11);
         for kind in ALL_FX_KINDS {
             let data = FxLayerData::default_for(kind);
             assert_eq!(data.kind(), kind);

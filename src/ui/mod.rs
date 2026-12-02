@@ -1,3 +1,4 @@
+pub mod ai_mcp_panel;
 pub mod brush_icons;
 pub mod brush_panel;
 pub mod canvas_viewport;
@@ -8,4 +9,5 @@ pub mod lagoon_pucks;
 pub mod layer_panel;
 pub mod menu_bar;
 pub mod plugin_panel;
+pub mod reference_panel;
 pub mod top_toolbar;

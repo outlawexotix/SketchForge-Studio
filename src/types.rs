@@ -378,9 +378,11 @@ pub enum FxKind {
     Blur,
     Pixelate,
     Emboss,
+    GradientMap,
+    Levels,
 }
 
-pub const ALL_FX_KINDS: [FxKind; 9] = [
+pub const ALL_FX_KINDS: [FxKind; 11] = [
     FxKind::ExtractOutline,
     FxKind::Glow,
     FxKind::Particles,
@@ -390,6 +392,8 @@ pub const ALL_FX_KINDS: [FxKind; 9] = [
     FxKind::Blur,
     FxKind::Pixelate,
     FxKind::Emboss,
+    FxKind::GradientMap,
+    FxKind::Levels,
 ];
 
 impl FxKind {
@@ -404,6 +408,8 @@ impl FxKind {
             FxKind::Blur => "Blur",
             FxKind::Pixelate => "Pixelate",
             FxKind::Emboss => "Emboss",
+            FxKind::GradientMap => "Gradient Map",
+            FxKind::Levels => "Levels / Tone Curve",
         }
     }
 }
@@ -548,6 +554,19 @@ pub enum FxLayerData {
         strength: f32,
         height: f32,
     },
+    GradientMap {
+        shadow: ColorRgba,
+        midtone: ColorRgba,
+        highlight: ColorRgba,
+        intensity: f32,
+    },
+    Levels {
+        black_in: f32,
+        gamma: f32,
+        white_in: f32,
+        black_out: f32,
+        white_out: f32,
+    },
 }
 
 impl Default for FxLayerData {
@@ -568,6 +587,8 @@ impl FxLayerData {
             FxLayerData::Blur { .. } => FxKind::Blur,
             FxLayerData::Pixelate { .. } => FxKind::Pixelate,
             FxLayerData::Emboss { .. } => FxKind::Emboss,
+            FxLayerData::GradientMap { .. } => FxKind::GradientMap,
+            FxLayerData::Levels { .. } => FxKind::Levels,
         }
     }
 
@@ -631,6 +652,19 @@ impl FxLayerData {
                 angle_deg: 135.0,
                 strength: 1.5,
                 height: 1.0,
+            },
+            FxKind::GradientMap => FxLayerData::GradientMap {
+                shadow: ColorRgba::rgb(22, 18, 56),
+                midtone: ColorRgba::rgb(215, 72, 108),
+                highlight: ColorRgba::rgb(255, 232, 148),
+                intensity: 1.0,
+            },
+            FxKind::Levels => FxLayerData::Levels {
+                black_in: 0.0,
+                gamma: 1.0,
+                white_in: 1.0,
+                black_out: 0.0,
+                white_out: 1.0,
             },
         }
     }
@@ -709,6 +743,8 @@ pub struct LayerNode {
     pub blend_mode: BlendMode,
     pub preserve_alpha: bool,
     pub clipping_mask: bool,
+    #[serde(default)]
+    pub is_reference: bool,
     pub alpha_mask_mode: AlphaMaskMode,
     pub color_label: LayerColorLabel,
     pub buffer: Option<PixelBuffer>,
@@ -732,6 +768,7 @@ impl Default for LayerNode {
             blend_mode: BlendMode::Normal,
             preserve_alpha: false,
             clipping_mask: false,
+            is_reference: false,
             alpha_mask_mode: AlphaMaskMode::None,
             color_label: LayerColorLabel::None,
             buffer: None,
@@ -1248,6 +1285,7 @@ pub enum ToolId {
     Transform,
     Crop,
     Text,
+    Liquify,
     Pan,
     Zoom,
 }

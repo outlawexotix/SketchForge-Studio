@@ -1,5 +1,8 @@
 use std::fs;
 
+use crate::engine::comic_tools::{
+    SpeechBubbleParams, SpeechBubbleStyle, SpeedLinesMode, SpeedLinesParams,
+};
 use crate::engine::file_io::{
     encode_bmp, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
     serialize_project_sfb,
@@ -69,6 +72,11 @@ pub struct DialogState {
     // RemoveBackground
     pub remove_bg: RemoveBackgroundParams,
 
+    // ComicTools
+    pub comic_tab: u8,
+    pub bubble: SpeechBubbleParams,
+    pub speed_lines: SpeedLinesParams,
+
     // TextEditor
     pub text_data: TextLayerData,
 
@@ -113,6 +121,9 @@ impl Default for DialogState {
             img_filter: ResampleFilter::Bilinear,
             adjust: ImageAdjustParams::default(),
             remove_bg: RemoveBackgroundParams::default(),
+            comic_tab: 0,
+            bubble: SpeechBubbleParams::default(),
+            speed_lines: SpeedLinesParams::default(),
             text_data: TextLayerData {
                 text: "SketchForge Studio".to_string(),
                 font_size: 42.0,
@@ -215,6 +226,7 @@ pub fn show_dialogs(
         ActiveDialog::Preferences => show_preferences_dialog(ctx, state, dlg),
         ActiveDialog::MacroLoop => show_macro_loop_dialog(ctx, state),
         ActiveDialog::Recovery => show_recovery_dialog(ctx, state),
+        ActiveDialog::ComicTools => show_comic_tools_dialog(ctx, state, dlg),
         ActiveDialog::CheckForUpdates => show_check_for_updates_dialog(ctx, state),
         ActiveDialog::About => show_about_dialog(ctx, state),
     }
@@ -1643,6 +1655,45 @@ fn show_remove_background_dialog(
                 )
                 .changed();
 
+            ui.separator();
+            ui.label(
+                egui::RichText::new("Interactive Canvas Brush Refinement")
+                    .strong()
+                    .small()
+                    .color(egui::Color32::from_rgb(130, 225, 195)),
+            );
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.remove_bg_brush_mode, 0, "Pan/Normal");
+                ui.selectable_value(
+                    &mut state.remove_bg_brush_mode,
+                    1,
+                    egui::RichText::new("● Keep (Green)").color(egui::Color32::from_rgb(90, 230, 130)),
+                );
+                ui.selectable_value(
+                    &mut state.remove_bg_brush_mode,
+                    2,
+                    egui::RichText::new("● Remove (Red)").color(egui::Color32::from_rgb(245, 105, 105)),
+                );
+            });
+            if state.remove_bg_brush_mode != 0 {
+                ui.add(
+                    egui::Slider::new(&mut state.remove_bg_brush_radius, 4.0..=80.0)
+                        .text("Guide Brush Size"),
+                );
+            }
+            // Keep dialog's guide_strokes synced with live viewport scribbles
+            if let Some(ref prev) = state.preview_remove_bg_params {
+                if prev.guide_strokes.len() == (state.doc.width as usize * state.doc.height as usize)
+                    && dlg.remove_bg.guide_strokes != prev.guide_strokes
+                {
+                    dlg.remove_bg.guide_strokes = prev.guide_strokes.clone();
+                }
+            }
+            if !dlg.remove_bg.guide_strokes.is_empty() && ui.small_button("Clear Guide Strokes").clicked() {
+                dlg.remove_bg.guide_strokes.clear();
+                changed = true;
+            }
+
             if changed {
                 state.preview_remove_bg_params = Some(dlg.remove_bg.clone());
                 state.composite_dirty = true;
@@ -1679,6 +1730,111 @@ fn show_remove_background_dialog(
                     close_dialog(state);
                 }
             });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_comic_tools_dialog(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    dlg: &mut DialogState,
+) {
+    let mut open = true;
+    egui::Window::new("Comic Speech Bubbles & Speed Lines")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut dlg.comic_tab, 0, "Speech Bubble");
+                ui.selectable_value(&mut dlg.comic_tab, 1, "Manga Speed Lines");
+            });
+            ui.separator();
+
+            if dlg.comic_tab == 0 {
+                egui::ComboBox::from_label("Bubble Style")
+                    .selected_text(dlg.bubble.style.display_name())
+                    .show_ui(ui, |ui| {
+                        for st in SpeechBubbleStyle::ALL {
+                            ui.selectable_value(&mut dlg.bubble.style, st, st.display_name());
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    ui.label("Caption:");
+                    ui.text_edit_singleline(&mut dlg.bubble.text);
+                });
+                ui.add(egui::Slider::new(&mut dlg.bubble.text_size, 12.0..=96.0).text("Text Size"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.width, 80.0..=900.0).text("Width"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.height, 60.0..=600.0).text("Height"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.center_x, 0.1..=0.9).text("Pos X"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.center_y, 0.1..=0.9).text("Pos Y"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.tail_angle_deg, 0.0..=360.0).text("Tail Angle (°)"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.tail_length, 0.0..=220.0).text("Tail Length"));
+                ui.add(egui::Slider::new(&mut dlg.bubble.stroke_width, 1.0..=14.0).text("Outline Width"));
+                ui.horizontal(|ui| {
+                    ui.label("Fill:");
+                    let mut fc = [dlg.bubble.fill_color.r, dlg.bubble.fill_color.g, dlg.bubble.fill_color.b];
+                    if ui.color_edit_button_srgb(&mut fc).changed() {
+                        dlg.bubble.fill_color = ColorRgba::rgb(fc[0], fc[1], fc[2]);
+                    }
+                    ui.label("Ink:");
+                    let mut sc = [dlg.bubble.stroke_color.r, dlg.bubble.stroke_color.g, dlg.bubble.stroke_color.b];
+                    if ui.color_edit_button_srgb(&mut sc).changed() {
+                        dlg.bubble.stroke_color = ColorRgba::rgb(sc[0], sc[1], sc[2]);
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Add Speech Bubble Layer").clicked() {
+                        let p = dlg.bubble.clone();
+                        state.add_speech_bubble_layer(&p);
+                        close_dialog(state);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog(state);
+                    }
+                });
+            } else {
+                egui::ComboBox::from_label("Pattern")
+                    .selected_text(dlg.speed_lines.mode.display_name())
+                    .show_ui(ui, |ui| {
+                        for m in SpeedLinesMode::ALL {
+                            ui.selectable_value(&mut dlg.speed_lines.mode, m, m.display_name());
+                        }
+                    });
+                ui.add(egui::Slider::new(&mut dlg.speed_lines.line_count, 20..=320).text("Line Count"));
+                ui.add(egui::Slider::new(&mut dlg.speed_lines.thickness, 1.0..=10.0).text("Thickness"));
+                if dlg.speed_lines.mode == SpeedLinesMode::RadialFocus {
+                    ui.add(egui::Slider::new(&mut dlg.speed_lines.inner_clear_radius, 0.05..=0.65).text("Clear Center"));
+                    ui.add(egui::Slider::new(&mut dlg.speed_lines.center_x, 0.0..=1.0).text("Focus X"));
+                    ui.add(egui::Slider::new(&mut dlg.speed_lines.center_y, 0.0..=1.0).text("Focus Y"));
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Ink Color:");
+                    let mut c = [dlg.speed_lines.color.r, dlg.speed_lines.color.g, dlg.speed_lines.color.b];
+                    if ui.color_edit_button_srgb(&mut c).changed() {
+                        dlg.speed_lines.color = ColorRgba::rgb(c[0], c[1], c[2]);
+                    }
+                    if ui.small_button("Randomize Seed").clicked() {
+                        dlg.speed_lines.seed = dlg.speed_lines.seed.wrapping_add(1337);
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Add Speed Lines Layer").clicked() {
+                        let p = dlg.speed_lines.clone();
+                        state.add_speed_lines_layer(&p);
+                        close_dialog(state);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_dialog(state);
+                    }
+                });
+            }
         });
     if !open {
         close_dialog(state);

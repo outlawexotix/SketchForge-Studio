@@ -1525,6 +1525,8 @@ fn parse_fx_kind(s: &str) -> Result<FxKind, String> {
         "blur" => Ok(FxKind::Blur),
         "pixelate" | "mosaic" => Ok(FxKind::Pixelate),
         "emboss" => Ok(FxKind::Emboss),
+        "gradientmap" | "gradmap" => Ok(FxKind::GradientMap),
+        "levels" | "curves" => Ok(FxKind::Levels),
         _ => Err(format!("Unknown fx_kind: '{s}'")),
     }
 }
@@ -1768,6 +1770,54 @@ fn build_fx_data(kind: FxKind, p: &Value) -> Result<FxLayerData, String> {
             }
             if let Some(v) = p.get("height").and_then(Value::as_f64) {
                 *height = (v as f32).clamp(0.5, 10.0);
+            }
+        }
+        FxLayerData::GradientMap {
+            shadow,
+            midtone,
+            highlight,
+            intensity,
+        } => {
+            if let Some(hex) = p.get("shadow_hex").and_then(Value::as_str) {
+                if let Some(c) = ColorRgba::from_hex(hex) {
+                    *shadow = c;
+                }
+            }
+            if let Some(hex) = p.get("midtone_hex").and_then(Value::as_str) {
+                if let Some(c) = ColorRgba::from_hex(hex) {
+                    *midtone = c;
+                }
+            }
+            if let Some(hex) = p.get("highlight_hex").and_then(Value::as_str) {
+                if let Some(c) = ColorRgba::from_hex(hex) {
+                    *highlight = c;
+                }
+            }
+            if let Some(v) = p.get("intensity").and_then(Value::as_f64) {
+                *intensity = (v as f32).clamp(0.0, 1.0);
+            }
+        }
+        FxLayerData::Levels {
+            black_in,
+            gamma,
+            white_in,
+            black_out,
+            white_out,
+        } => {
+            if let Some(v) = p.get("black_in").and_then(Value::as_f64) {
+                *black_in = (v as f32).clamp(0.0, 0.98);
+            }
+            if let Some(v) = p.get("gamma").and_then(Value::as_f64) {
+                *gamma = (v as f32).clamp(0.1, 5.0);
+            }
+            if let Some(v) = p.get("white_in").and_then(Value::as_f64) {
+                *white_in = (v as f32).clamp(0.02, 1.0);
+            }
+            if let Some(v) = p.get("black_out").and_then(Value::as_f64) {
+                *black_out = (v as f32).clamp(0.0, 1.0);
+            }
+            if let Some(v) = p.get("white_out").and_then(Value::as_f64) {
+                *white_out = (v as f32).clamp(0.0, 1.0);
             }
         }
     }

@@ -4,6 +4,7 @@ use crate::engine::flipbook::frame_duration;
 use crate::engine::updater::UpdateStatus;
 use crate::platform::win_pen::install_pen_hook_for_active_window;
 use crate::state::StudioState;
+use crate::ui::ai_mcp_panel::{show_ai_mcp_panel, AiMcpPanelState};
 use crate::ui::brush_panel::{show_brush_panels, BrushPanelState};
 use crate::ui::canvas_viewport::CanvasViewport;
 use crate::ui::color_panel::{show_color_panels, ColorPanelState};
@@ -13,6 +14,7 @@ use crate::ui::lagoon_pucks::show_lagoon_and_pucks;
 use crate::ui::layer_panel::{show_layer_panel, LayerPanelState};
 use crate::ui::menu_bar::show_menu_bar;
 use crate::ui::plugin_panel::{show_plugin_panel, PluginPanelState};
+use crate::ui::reference_panel::{show_reference_and_navigator, ReferencePanelState};
 use crate::ui::top_toolbar::show_top_toolbar;
 
 pub struct SketchForgeApp {
@@ -23,6 +25,8 @@ pub struct SketchForgeApp {
     pub color_ui: ColorPanelState,
     pub plugin_ui: PluginPanelState,
     pub dialog_ui: DialogState,
+    pub reference_ui: ReferencePanelState,
+    pub ai_mcp_ui: AiMcpPanelState,
     pen_hook_installed: bool,
     applied_dark_theme: Option<bool>,
 }
@@ -38,6 +42,8 @@ impl SketchForgeApp {
             color_ui: ColorPanelState::default(),
             plugin_ui: PluginPanelState::default(),
             dialog_ui: DialogState::default(),
+            reference_ui: ReferencePanelState::default(),
+            ai_mcp_ui: AiMcpPanelState::default(),
             pen_hook_installed: false,
             applied_dark_theme: Some(true),
         }
@@ -136,6 +142,8 @@ impl eframe::App for SketchForgeApp {
         show_layer_panel(ctx, &mut self.state, &mut self.layer_ui);
         show_color_panels(ctx, &mut self.state, &mut self.color_ui);
         show_plugin_panel(ctx, &mut self.state, &mut self.plugin_ui);
+        show_reference_and_navigator(ctx, &mut self.state, &mut self.reference_ui);
+        show_ai_mcp_panel(ctx, &mut self.state, &mut self.ai_mcp_ui);
 
         // Modal Dialogs
         show_dialogs(

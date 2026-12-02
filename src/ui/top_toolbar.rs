@@ -32,6 +32,7 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
                     (ToolId::Transform, "Xform", "Free Transform (Ctrl+T)"),
                     (ToolId::Crop, "Crop", "Interactive Crop (C)"),
                     (ToolId::Text, "Text", "Text Tool (T)"),
+                    (ToolId::Liquify, "Liquify", "Liquify Push / Bloat / Pinch / Twirl (Q)"),
                     (ToolId::Pan, "Pan", "Pan View (H / Space)"),
                     (ToolId::Zoom, "Zoom", "Zoom View (Z)"),
                 ];
@@ -267,12 +268,30 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
 
                 ui.checkbox(&mut state.auto_hide_ui, "Auto-Hide")
                     .on_hover_text("Automatically hide surrounding panels while drawing");
+                if ui
+                    .selectable_label(state.grayscale_proof, "Value")
+                    .on_hover_text("Grayscale Value Check (V)")
+                    .clicked()
+                {
+                    state.grayscale_proof = !state.grayscale_proof;
+                    state.composite_dirty = true;
+                }
+                if ui
+                    .selectable_label(state.panels.ai_assistant, "AI/MCP")
+                    .on_hover_text("Toggle AI & MCP Studio Assistant")
+                    .clicked()
+                {
+                    state.panels.ai_assistant = !state.panels.ai_assistant;
+                }
             });
 
             // ---- Contextual Tool Options Strip ----
             let show_context_row = matches!(
                 state.active_tool,
-                ToolId::Fill
+                ToolId::Brush
+                    | ToolId::Eraser
+                    | ToolId::Liquify
+                    | ToolId::Fill
                     | ToolId::Gradient
                     | ToolId::SelectRect
                     | ToolId::SelectLasso
@@ -285,6 +304,34 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
                 ui.separator();
                 ui.horizontal(|ui| {
                     match state.active_tool {
+                        ToolId::Brush | ToolId::Eraser => {
+                            ui.label(egui::RichText::new("Stabilizer:").small().weak());
+                            ui.add(
+                                egui::Slider::new(&mut state.lazy_rope_radius, 0.0..=80.0)
+                                    .text("Lazy Rope (px)"),
+                            )
+                            .on_hover_text("Pull a taut Lazy Nezumi-style string behind the stylus for smooth inking");
+                            ui.checkbox(&mut state.quick_shape_enabled, "QuickShape (Hold)")
+                                .on_hover_text("Hold stylus still for 0.35s to snap rough lines/circles/triangles");
+                        }
+                        ToolId::Liquify => {
+                            ui.label("Liquify:");
+                            egui::ComboBox::from_id_salt("toolbar_liquify_mode")
+                                .selected_text(state.liquify_mode.display_name())
+                                .show_ui(ui, |ui| {
+                                    for m in crate::engine::liquify::LiquifyMode::ALL {
+                                        ui.selectable_value(&mut state.liquify_mode, m, m.display_name());
+                                    }
+                                });
+                            ui.add(
+                                egui::Slider::new(&mut state.liquify_radius, 10.0..=260.0)
+                                    .text("Radius"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut state.liquify_strength, 0.05..=1.0)
+                                    .text("Strength"),
+                            );
+                        }
                         ToolId::Fill => {
                             ui.label("Fill:");
                             ui.add(

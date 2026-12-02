@@ -10,6 +10,7 @@ use crate::engine::guides::{
     evaluate_bspline, generate_draw_style_points, get_french_curve_points,
     project_point_with_active_guide,
 };
+use crate::engine::liquify::apply_liquify_dab;
 use crate::engine::selection_warp::{
     apply_magic_wand_selection, apply_polygon_selection, apply_rect_selection,
     extract_marching_ants_edges, has_selection, RectI,
@@ -52,6 +53,10 @@ pub struct CanvasViewport {
     pub transform_drag_handle: Option<TransformHandle>,
     pub transform_drag_start_canvas: Option<Point2D>,
     pub transform_start_params: Option<(f32, f32, f32, f32, f32)>,
+    pub lazy_rope_pos: Option<Point2D>,
+    pub quick_shape_last_move: Instant,
+    pub quick_shape_snapped: bool,
+    pub liquify_last_canvas: Option<Point2D>,
 }
 
 impl Default for CanvasViewport {
@@ -78,6 +83,10 @@ impl CanvasViewport {
             transform_drag_handle: None,
             transform_drag_start_canvas: None,
             transform_start_params: None,
+            lazy_rope_pos: None,
+            quick_shape_last_move: Instant::now(),
+            quick_shape_snapped: false,
+            liquify_last_canvas: None,
         }
     }
 
@@ -264,6 +273,47 @@ impl CanvasViewport {
             self.handle_transform_interaction(ctx, response, center, state);
             return;
         }
+        // Interactive Keep (1) / Remove (2) brush painting when Remove Background dialog is open
+        if state.active_dialog == ActiveDialog::RemoveBackground && state.remove_bg_brush_mode != 0
+        {
+            if response.clicked() || response.dragged_by(egui::PointerButton::Primary) {
+                if let Some(sp) = response.interact_pointer_pos() {
+                    let cp = state.viewport.screen_to_canvas(
+                        sp,
+                        center,
+                        state.doc.width,
+                        state.doc.height,
+                    );
+                    let w = state.doc.width as usize;
+                    let h = state.doc.height as usize;
+                    let r = state.remove_bg_brush_radius.clamp(2.0, 120.0);
+                    let r_i = r.ceil() as i32;
+                    let r2 = r * r;
+                    let cx = cp.x.round() as i32;
+                    let cy = cp.y.round() as i32;
+                    let mode_val = state.remove_bg_brush_mode;
+                    if let Some(ref mut rbg) = state.preview_remove_bg_params {
+                        if rbg.guide_strokes.len() != w * h {
+                            rbg.guide_strokes = vec![0u8; w * h];
+                        }
+                        for dy in -r_i..=r_i {
+                            for dx in -r_i..=r_i {
+                                if (dx * dx + dy * dy) as f32 <= r2 {
+                                    let gx = cx + dx;
+                                    let gy = cy + dy;
+                                    if gx >= 0 && gy >= 0 && gx < w as i32 && gy < h as i32 {
+                                        rbg.guide_strokes[(gy as usize) * w + (gx as usize)] =
+                                            mode_val;
+                                    }
+                                }
+                            }
+                        }
+                        state.composite_dirty = true;
+                    }
+                }
+            }
+            return;
+        }
 
         match state.active_tool {
             ToolId::Pan => {
@@ -334,6 +384,9 @@ impl CanvasViewport {
             }
             ToolId::Brush | ToolId::Eraser | ToolId::Smudge => {
                 self.handle_brush_stroke(response, center, state);
+            }
+            ToolId::Liquify => {
+                self.handle_liquify_tool(response, center, state);
             }
             ToolId::Transform | ToolId::Crop => {}
         }
@@ -432,12 +485,18 @@ impl CanvasViewport {
                 self.shape_preview_end = Some(cp);
 
                 // Snapshot active buffer before stroke if Predictive Stroke or geometric DrawStyle is active
-                if state.predictive_level > 0.01 || state.draw_style != DrawStyle::Freehand {
+                if state.predictive_level > 0.01
+                    || state.quick_shape_enabled
+                    || state.draw_style != DrawStyle::Freehand
+                {
                     self.stroke_pre_buffer =
                         state.active_drawable_buffer_mut().map(|b| b.clone());
                 } else {
                     self.stroke_pre_buffer = None;
                 }
+                self.lazy_rope_pos = Some(cp);
+                self.quick_shape_last_move = Instant::now();
+                self.quick_shape_snapped = false;
 
                 if state.draw_style == DrawStyle::Freehand {
                     let color = state.active_color;
@@ -482,12 +541,87 @@ impl CanvasViewport {
                     state.doc.height,
                 );
                 let start_ref = self.stroke_start_canvas.unwrap_or(raw_cp);
-                let cp = if state.guides.active != GuideType::None && state.guides.visible {
+                let guided_cp = if state.guides.active != GuideType::None && state.guides.visible {
                     project_point_with_active_guide(start_ref, raw_cp, &state.guides)
                 } else {
                     raw_cp
                 };
+
+                // Lazy Rope stabilization (Lazy Nezumi style taut string)
+                let cp = if state.lazy_rope_radius > 1.0 && state.draw_style == DrawStyle::Freehand
+                {
+                    let anchor = self.lazy_rope_pos.unwrap_or(guided_cp);
+                    let dx = guided_cp.x - anchor.x;
+                    let dy = guided_cp.y - anchor.y;
+                    let d = dx.hypot(dy);
+                    if d > state.lazy_rope_radius {
+                        let pull = d - state.lazy_rope_radius;
+                        let next = Point2D::new(
+                            anchor.x + (dx / d) * pull,
+                            anchor.y + (dy / d) * pull,
+                        );
+                        self.lazy_rope_pos = Some(next);
+                        next
+                    } else {
+                        anchor
+                    }
+                } else {
+                    self.lazy_rope_pos = Some(guided_cp);
+                    guided_cp
+                };
                 self.shape_preview_end = Some(cp);
+
+                let moved_dist = self
+                    .stroke_raw_points
+                    .last()
+                    .map(|last| (cp.x - last.x).hypot(cp.y - last.y))
+                    .unwrap_or(99.0);
+                if moved_dist > 1.5 {
+                    self.quick_shape_last_move = Instant::now();
+                }
+
+                // QuickShape: hold stylus still for 350ms after drawing >= 12 points to snap to clean geometry
+                if state.quick_shape_enabled
+                    && !self.quick_shape_snapped
+                    && state.draw_style == DrawStyle::Freehand
+                    && self.stroke_raw_points.len() >= 12
+                    && self.quick_shape_last_move.elapsed().as_millis() >= 350
+                {
+                    let pred = predict_stroke(&self.stroke_raw_points, 0.85);
+                    if pred.shape != PredictedShape::None && !pred.points.is_empty() {
+                        if let Some(pre) = self.stroke_pre_buffer.clone() {
+                            let preserve_alpha = state.active_layer_preserve_alpha();
+                            let transparent_color = state.transparent_color;
+                            let sel = state.selection_mask.clone();
+                            let sym = if state.symmetry.mode != SymmetryMode::Off {
+                                Some(state.symmetry.clone())
+                            } else {
+                                None
+                            };
+                            let brush = state.active_brush().clone();
+                            let active_color = state.active_color;
+                            let resp =
+                                (state.stylus_calibration.stylus_responsiveness + 1.0) * 0.5;
+                            if let Some(buf) = state.active_drawable_buffer_mut() {
+                                *buf = pre;
+                                let opts = StrokeOptions {
+                                    preserve_alpha,
+                                    transparent_color,
+                                    selection_mask: sel.as_ref(),
+                                    symmetry: sym.as_ref(),
+                                    stylus_responsiveness: resp,
+                                    steady_stroke: 0.0,
+                                    seed: 1,
+                                };
+                                render_stroke_path(buf, &brush, active_color, &pred.points, &opts);
+                                state.composite_dirty = true;
+                                self.quick_shape_snapped = true;
+                                self.stroke_session = None;
+                                state.show_toast(format!("QuickShape snapped: {:?}", pred.shape));
+                            }
+                        }
+                    }
+                }
 
                 let pt = self.compute_stroke_point(sp, cp, state);
                 self.stroke_raw_points.push(pt);
@@ -605,6 +739,51 @@ impl CanvasViewport {
         }
     }
 
+    fn handle_liquify_tool(
+        &mut self,
+        response: &egui::Response,
+        center: egui::Pos2,
+        state: &mut StudioState,
+    ) {
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            state.push_undo();
+            if let Some(sp) = response.interact_pointer_pos() {
+                self.liquify_last_canvas = Some(state.viewport.screen_to_canvas(
+                    sp,
+                    center,
+                    state.doc.width,
+                    state.doc.height,
+                ));
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            || response.clicked()
+        {
+            if let Some(sp) = response.interact_pointer_pos() {
+                let cp = state.viewport.screen_to_canvas(
+                    sp,
+                    center,
+                    state.doc.width,
+                    state.doc.height,
+                );
+                let prev = self.liquify_last_canvas.unwrap_or(cp);
+                let dx = cp.x - prev.x;
+                let dy = cp.y - prev.y;
+                self.liquify_last_canvas = Some(cp);
+                let radius = state.liquify_radius;
+                let strength = state.liquify_strength;
+                let mode = state.liquify_mode;
+                if let Some(buf) = state.active_drawable_buffer_mut() {
+                    apply_liquify_dab(buf, cp.x, cp.y, dx, dy, radius, strength, mode);
+                    state.composite_dirty = true;
+                }
+            }
+        }
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            self.liquify_last_canvas = None;
+        }
+    }
+
     fn handle_fill_tool(
         &mut self,
         response: &egui::Response,
@@ -648,10 +827,10 @@ impl CanvasViewport {
                     state.doc.width,
                     state.doc.height,
                 );
-                if state.flood_sample_all {
+                let sample_src = if let Some(ref_comp) = state.reference_layers_composite() {
+                    Some(ref_comp)
+                } else if state.flood_sample_all {
                     state.rebuild_composite();
-                }
-                let sample_src = if state.flood_sample_all {
                     Some(state.composite.clone())
                 } else {
                     None
@@ -1383,6 +1562,48 @@ impl CanvasViewport {
             ));
             painter.circle_filled(p0, 6.0, egui::Color32::WHITE);
             painter.circle_filled(p2, 6.0, egui::Color32::WHITE);
+        }
+
+        // Lazy Rope taut string visualization while drawing
+        if self.stroke_session.is_some() && state.lazy_rope_radius > 1.0 {
+            if let (Some(anchor), Some(cursor)) = (self.lazy_rope_pos, self.cursor_canvas_pos) {
+                let a_s = to_s(anchor);
+                let c_s = to_s(cursor);
+                painter.line_segment(
+                    [a_s, c_s],
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(70, 225, 245)),
+                );
+                painter.circle_stroke(
+                    a_s,
+                    state.lazy_rope_radius * state.viewport.zoom,
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(70, 225, 245, 95)),
+                );
+            }
+        }
+
+        // Liquify or Guided Remove-BG Brush Radius Cursor Overlay
+        if state.active_dialog == ActiveDialog::RemoveBackground && state.remove_bg_brush_mode != 0
+        {
+            if let Some(cp) = self.cursor_canvas_pos {
+                let col = if state.remove_bg_brush_mode == 1 {
+                    egui::Color32::from_rgb(80, 235, 130)
+                } else {
+                    egui::Color32::from_rgb(245, 95, 95)
+                };
+                painter.circle_stroke(
+                    to_s(cp),
+                    (state.remove_bg_brush_radius * state.viewport.zoom).max(3.0),
+                    egui::Stroke::new(1.8_f32, col),
+                );
+            }
+        } else if state.active_tool == ToolId::Liquify {
+            if let Some(cp) = self.cursor_canvas_pos {
+                painter.circle_stroke(
+                    to_s(cp),
+                    (state.liquify_radius * state.viewport.zoom).max(4.0),
+                    egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(95, 210, 255)),
+                );
+            }
         }
 
         // Brush Cursor Overlay
