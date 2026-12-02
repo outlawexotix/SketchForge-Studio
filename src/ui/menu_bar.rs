@@ -1,3 +1,4 @@
+use crate::engine::updater::UpdateStatus;
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{FxKind, FxLayerData, ImageAdjustParams, SelectionMask, ALL_FX_KINDS};
 
@@ -483,13 +484,23 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui.button("Check for Updates...").clicked() {
+                        state.active_dialog = ActiveDialog::CheckForUpdates;
+                        if matches!(
+                            state.updater.status(),
+                            UpdateStatus::Idle | UpdateStatus::UpToDate { .. } | UpdateStatus::Error(_)
+                        ) {
+                            state.updater.check_for_updates(false);
+                        }
+                        ui.close_menu();
+                    }
                     if ui.button("About SketchForge Native...").clicked() {
                         state.active_dialog = ActiveDialog::About;
                         ui.close_menu();
                     }
                 });
 
-                // Right-aligned document title & macro recording indicator
+                // Right-aligned document title, update badge & macro recording indicator
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let dirty_mark = if state.doc.dirty { " *" } else { "" };
                     ui.label(
@@ -500,6 +511,22 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         .small()
                         .color(egui::Color32::from_gray(175)),
                     );
+                    if let UpdateStatus::UpdateAvailable(info) = state.updater.status() {
+                        let btn = egui::Button::new(
+                            egui::RichText::new(format!("⬇ Update {}", info.tag_name))
+                                .small()
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(20, 145, 160));
+                        if ui
+                            .add(btn)
+                            .on_hover_text("Click to download and install the latest SketchForge Studio release")
+                            .clicked()
+                        {
+                            state.active_dialog = ActiveDialog::CheckForUpdates;
+                        }
+                    }
                     if state.is_recording_macro {
                         ui.label(
                             egui::RichText::new("● REC MACRO")

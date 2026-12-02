@@ -31,6 +31,7 @@ use crate::engine::plugins::PluginRegistry;
 use crate::engine::selection_warp::{
     get_selection_bounds, has_selection, transform_pixel_buffer, warp_pixel_buffer_quad,
 };
+use crate::engine::updater::UpdaterController;
 use crate::platform::{LivePenState, StylusCalibration};
 use crate::types::{
     ActionMacro, ActionMacroEvent, BlendMode, BrushBaseType, BrushPreset, ColorPalette, ColorRgba,
@@ -93,6 +94,7 @@ pub enum ActiveDialog {
     Preferences,
     MacroLoop,
     Recovery,
+    CheckForUpdates,
     About,
 }
 
@@ -322,6 +324,11 @@ pub struct StudioState {
     pub last_autosave_time: Instant,
     pub recovery_doc: Option<DocumentState>,
 
+    // Software Updater
+    pub updater: UpdaterController,
+    pub startup_update_checked: bool,
+    pub update_toast_shown: bool,
+
     // Workspace & UI
     pub viewport: ViewportTransform,
     pub panels: PanelVisibility,
@@ -471,6 +478,10 @@ impl StudioState {
 
             last_autosave_time: Instant::now(),
             recovery_doc,
+
+            updater: UpdaterController::new(),
+            startup_update_checked: false,
+            update_toast_shown: false,
 
             viewport: ViewportTransform::default(),
             panels: PanelVisibility::default(),

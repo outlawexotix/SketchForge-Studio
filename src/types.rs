@@ -1128,6 +1128,10 @@ pub enum LagoonSide {
     TopRight,
 }
 
+fn default_auto_check_updates() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub theme_dark: bool,
@@ -1140,6 +1144,8 @@ pub struct UserPreferences {
     pub hotkeys: Vec<HotkeyBinding>,
     pub show_rulers: bool,
     pub show_grid: bool,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for UserPreferences {
@@ -1155,6 +1161,7 @@ impl Default for UserPreferences {
             hotkeys: Vec::new(),
             show_rulers: false,
             show_grid: false,
+            auto_check_updates: true,
         }
     }
 }

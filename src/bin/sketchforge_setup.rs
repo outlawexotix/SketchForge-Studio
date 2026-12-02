@@ -16,7 +16,7 @@ const PLUGIN_NEON: &[u8] = include_bytes!("../../plugins/neon-outline-glow/plugi
 const PLUGIN_VINTAGE: &[u8] = include_bytes!("../../plugins/vintage-vignette/plugin.json");
 
 const APP_NAME: &str = "SketchForge Studio";
-const APP_VERSION: &str = "1.0.0";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_PUBLISHER: &str = "SketchForge Studio";
 const APP_EXE_NAME: &str = "SketchForgeStudio.exe";
 const UNINSTALL_REG_KEY: &str =
@@ -109,18 +109,48 @@ fn create_shortcut(
     run_hidden_powershell(&script)
 }
 
+fn write_file_with_retry(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut last_err = None;
+    for attempt in 0..24 {
+        match fs::write(path, bytes) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 23 {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "Could not write {}: {}",
+        path.display(),
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "unknown I/O error".to_string())
+    ))
+}
+
+fn wait_for_pid_exit(pid: u32) {
+    let script = format!(
+        "for ($i = 0; $i -lt 60; $i++) {{ \
+           if (-not (Get-Process -Id {pid} -ErrorAction SilentlyContinue)) {{ break }} \
+           Start-Sleep -Milliseconds 250 \
+         }}"
+    );
+    let _ = run_hidden_powershell(&script);
+}
+
 fn perform_install(opts: &InstallOptions) -> Result<Vec<String>, String> {
     let mut log = Vec::new();
     let dir = &opts.install_dir;
     fs::create_dir_all(dir).map_err(|e| format!("Could not create install directory: {e}"))?;
 
-    // 1. Write main executable & icon
+    // 1. Write main executable & icon (with brief retry in case updater parent process is still exiting)
     let app_exe = dir.join(APP_EXE_NAME);
     let app_ico = dir.join("sketchforge.ico");
-    fs::write(&app_exe, APP_EXE_BYTES)
-        .map_err(|e| format!("Could not write {APP_EXE_NAME}: {e}"))?;
-    fs::write(&app_ico, APP_ICO_BYTES)
-        .map_err(|e| format!("Could not write sketchforge.ico: {e}"))?;
+    write_file_with_retry(&app_exe, APP_EXE_BYTES)?;
+    write_file_with_retry(&app_ico, APP_ICO_BYTES)?;
     log.push(format!("Installed {}", app_exe.display()));
 
     // Copy self as Uninstall.exe inside install folder so Add/Remove Programs works standalone
@@ -552,6 +582,13 @@ impl eframe::App for InstallerApp {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--wait-pid") {
+        if let Some(pid_str) = args.get(pos + 1) {
+            if let Ok(pid) = pid_str.parse::<u32>() {
+                wait_for_pid_exit(pid);
+            }
+        }
+    }
     if let Some(pos) = args.iter().position(|a| a == "--uninstall") {
         let dir = args
             .get(pos + 1)
@@ -570,6 +607,10 @@ fn main() {
         if let Err(err) = perform_install(&opts) {
             eprintln!("Silent install failed: {err}");
             std::process::exit(1);
+        }
+        if args.iter().any(|a| a == "--relaunch") {
+            let exe = opts.install_dir.join(APP_EXE_NAME);
+            let _ = Command::new(&exe).current_dir(&opts.install_dir).spawn();
         }
         return;
     }

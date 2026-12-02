@@ -4,6 +4,9 @@ use crate::engine::file_io::{
     encode_bmp, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
     serialize_project_sfb,
 };
+use crate::engine::updater::{
+    detect_install_dir, open_url_in_browser, UpdateStatus, APP_VERSION, RELEASES_PAGE_URL,
+};
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{
     BrushBaseType, ColorRgba, CursorMode, FxKind, FxLayerData, ImageAdjustParams, LagoonSide,
@@ -188,6 +191,7 @@ pub fn show_dialogs(
         ActiveDialog::Preferences => show_preferences_dialog(ctx, state, dlg),
         ActiveDialog::MacroLoop => show_macro_loop_dialog(ctx, state),
         ActiveDialog::Recovery => show_recovery_dialog(ctx, state),
+        ActiveDialog::CheckForUpdates => show_check_for_updates_dialog(ctx, state),
         ActiveDialog::About => show_about_dialog(ctx, state),
     }
 }
@@ -829,6 +833,11 @@ fn show_preferences_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &m
                     );
                     ui.checkbox(&mut state.preferences.show_rulers, "Show Canvas Rulers");
                     ui.checkbox(&mut state.preferences.show_grid, "Show Pixel Grid Overlay");
+                    ui.separator();
+                    ui.checkbox(
+                        &mut state.preferences.auto_check_updates,
+                        "Automatically check for updates on startup",
+                    );
                 }
                 PrefsTab::StylusPen => {
                     show_stylus_pen_preferences(ui, state, dlg);
@@ -1197,6 +1206,258 @@ fn show_recovery_dialog(ctx: &egui::Context, state: &mut StudioState) {
     }
 }
 
+fn show_check_for_updates_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    let status = state.updater.status();
+    let install_dir = detect_install_dir();
+
+    egui::Window::new("Check for Updates")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(format!("SketchForge Studio v{APP_VERSION}"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("GitHub Releases ↗")
+                        .on_hover_text(RELEASES_PAGE_URL)
+                        .clicked()
+                    {
+                        if let Err(err) = open_url_in_browser(RELEASES_PAGE_URL) {
+                            state.show_toast(err);
+                        }
+                    }
+                });
+            });
+            ui.label(
+                egui::RichText::new(format!("Install target: {}", install_dir.display()))
+                    .small()
+                    .weak(),
+            );
+            ui.separator();
+
+            match status {
+                UpdateStatus::Idle => {
+                    ui.label("Click \"Check Now\" to check GitHub for a newer SketchForge Studio release.");
+                }
+                UpdateStatus::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Checking GitHub Releases for updates...");
+                    });
+                }
+                UpdateStatus::UpToDate {
+                    current_version,
+                    latest_tag,
+                    checked_at,
+                } => {
+                    ui.label(
+                        egui::RichText::new("✓ You are up to date!")
+                            .strong()
+                            .size(15.0)
+                            .color(egui::Color32::from_rgb(90, 225, 165)),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(format!(
+                        "Installed version v{current_version} matches the latest GitHub release ({latest_tag})."
+                    ));
+                    ui.label(
+                        egui::RichText::new(format!("Last checked: {checked_at}"))
+                            .small()
+                            .weak(),
+                    );
+                }
+                UpdateStatus::UpdateAvailable(info) => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "⬇ New Version Available: {} (current: v{})",
+                            info.tag_name, info.current_version
+                        ))
+                        .strong()
+                        .size(15.0)
+                        .color(egui::Color32::from_rgb(90, 210, 235)),
+                    );
+                    if !info.published_at.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!("Published: {}", info.published_at))
+                                .small()
+                                .weak(),
+                        );
+                    }
+                    if let Some(ref asset_name) = info.installer_asset_name {
+                        let size_text = info
+                            .installer_size_bytes
+                            .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
+                            .unwrap_or_default();
+                        ui.label(
+                            egui::RichText::new(format!("Package: {asset_name}{size_text}"))
+                                .small(),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Release Notes:").strong());
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            let notes = if info.release_notes.trim().is_empty() {
+                                "No release notes provided."
+                            } else {
+                                info.release_notes.trim()
+                            };
+                            ui.label(notes);
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let has_installer = info.installer_download_url.is_some();
+                        let auto_btn = egui::Button::new(
+                            egui::RichText::new("⬇ Download & Install Automatically")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(20, 150, 165));
+                        if ui
+                            .add_enabled(has_installer, auto_btn)
+                            .on_hover_text(
+                                "Downloads the installer, updates SketchForge Studio silently, and relaunches automatically",
+                            )
+                            .clicked()
+                        {
+                            state.updater.download_update(info.clone(), true);
+                        }
+                        if ui
+                            .add_enabled(has_installer, egui::Button::new("Download Only"))
+                            .clicked()
+                        {
+                            state.updater.download_update(info.clone(), false);
+                        }
+                        if ui.button("Open Release Page").clicked() {
+                            if let Err(err) = open_url_in_browser(&info.release_url) {
+                                state.show_toast(err);
+                            }
+                        }
+                    });
+                }
+                UpdateStatus::Downloading {
+                    bytes_downloaded,
+                    total_bytes,
+                    status_text,
+                    ..
+                } => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(&status_text).strong());
+                    });
+                    ui.add_space(6.0);
+                    let fraction = match total_bytes {
+                        Some(total) if total > 0 => {
+                            (bytes_downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                        }
+                        _ => 0.0,
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(fraction)
+                            .show_percentage()
+                            .animate(true),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "SketchForge Studio will automatically install and relaunch once the download completes.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
+                UpdateStatus::ReadyToInstall {
+                    info,
+                    installer_path,
+                } => {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "✓ Downloaded {} successfully!",
+                            info.tag_name
+                        ))
+                        .strong()
+                        .size(15.0)
+                        .color(egui::Color32::from_rgb(90, 225, 165)),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("Installer: {}", installer_path.display()))
+                            .small()
+                            .weak(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let install_btn = egui::Button::new(
+                            egui::RichText::new("Install & Relaunch Now")
+                                .strong()
+                                .color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(20, 150, 165));
+                        if ui.add(install_btn).clicked() {
+                            if let Err(err) = state
+                                .updater
+                                .install_downloaded_update(&installer_path, true)
+                            {
+                                state.show_toast(err);
+                            }
+                        }
+                        if ui.button("Run Setup Wizard").clicked() {
+                            if let Err(err) = state
+                                .updater
+                                .install_downloaded_update(&installer_path, false)
+                            {
+                                state.show_toast(err);
+                            }
+                        }
+                    });
+                }
+                UpdateStatus::Installing { status_text, .. } => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new(status_text).strong());
+                    });
+                }
+                UpdateStatus::Error(err) => {
+                    ui.label(
+                        egui::RichText::new("⚠ Update Check Failed")
+                            .strong()
+                            .color(egui::Color32::from_rgb(255, 120, 110)),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(err);
+                }
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut state.preferences.auto_check_updates,
+                    "Check automatically on startup",
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close_dialog(state);
+                    }
+                    let busy = state.updater.status().is_busy();
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("Check Now"))
+                        .clicked()
+                    {
+                        state.updater.check_for_updates(false);
+                    }
+                });
+            });
+        });
+
+    if !open {
+        close_dialog(state);
+    }
+}
+
 fn show_about_dialog(ctx: &egui::Context, state: &mut StudioState) {
     let mut open = true;
     egui::Window::new("About SketchForge Studio")
@@ -1205,7 +1466,7 @@ fn show_about_dialog(ctx: &egui::Context, state: &mut StudioState) {
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.heading("SketchForge Studio Native v1.0.0");
+            ui.heading(format!("SketchForge Studio Native v{APP_VERSION}"));
             ui.label("Clean-room Rust GPU-accelerated digital illustration & 2D FlipBook animation studio.");
             ui.add_space(6.0);
             ui.label("• 17 Brush Sets + DIY Brush Creator & Procedural Nib/Grain Textures");
@@ -1213,10 +1474,17 @@ fn show_about_dialog(ctx: &egui::Context, state: &mut StudioState) {
             ui.label("• Native Win32 WM_POINTER Pen Pressure, Tilt & Auto-Eraser");
             ui.label("• 2D FlipBook Animation Timeline (up to 1,000 frames, GIF/PNG/SKBA)");
             ui.label("• Extensible JSON/External Plugin Architecture + Built-in MCP Server (--mcp)");
+            ui.label("• Built-in GitHub Release Auto-Updater (Check, Download & Install)");
             ui.separator();
-            if ui.button("Close").clicked() {
-                close_dialog(state);
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Check for Updates...").clicked() {
+                    state.active_dialog = ActiveDialog::CheckForUpdates;
+                    state.updater.check_for_updates(false);
+                }
+                if ui.button("Close").clicked() {
+                    close_dialog(state);
+                }
+            });
         });
     if !open {
         close_dialog(state);

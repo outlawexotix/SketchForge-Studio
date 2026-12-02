@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::engine::flipbook::frame_duration;
+use crate::engine::updater::UpdateStatus;
 use crate::platform::win_pen::install_pen_hook_for_active_window;
 use crate::state::StudioState;
 use crate::ui::brush_panel::{show_brush_panels, BrushPanelState};
@@ -58,6 +59,48 @@ impl eframe::App for SketchForgeApp {
         if self.applied_dark_theme != Some(want_dark) {
             apply_studio_visuals(ctx, want_dark);
             self.applied_dark_theme = Some(want_dark);
+        }
+
+        // One-time silent startup update check (when enabled in Preferences)
+        if !self.state.startup_update_checked {
+            self.state.startup_update_checked = true;
+            if self.state.preferences.auto_check_updates {
+                self.state.updater.check_for_updates(true);
+            }
+        }
+
+        // Poll updater state: repaint smoothly during network operations, trigger auto-install,
+        // notify once on background update discovery, and exit cleanly when installer takes over.
+        let update_status = self.state.updater.status();
+        if update_status.is_busy() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        if let UpdateStatus::UpdateAvailable(ref info) = update_status {
+            if self.state.updater.is_silent_background_check() && !self.state.update_toast_shown {
+                self.state.update_toast_shown = true;
+                self.state.updater.clear_silent_background_check();
+                self.state.show_toast(format!(
+                    "Update {} available — open Help → Check for Updates",
+                    info.tag_name
+                ));
+            }
+        }
+        if self.state.updater.take_pending_auto_install() {
+            if let UpdateStatus::ReadyToInstall { installer_path, .. } = self.state.updater.status()
+            {
+                if let Err(err) = self
+                    .state
+                    .updater
+                    .install_downloaded_update(&installer_path, true)
+                {
+                    self.state
+                        .show_toast(format!("Auto-install failed: {err}"));
+                }
+            }
+        }
+        if self.state.updater.take_pending_app_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
 
         // Global shortcuts, FlipBook playback tick, and idle Auto-Save
