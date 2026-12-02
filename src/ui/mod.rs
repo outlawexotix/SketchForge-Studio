@@ -1,4 +1,10 @@
+pub mod brush_panel;
 pub mod canvas_viewport;
+pub mod color_panel;
+pub mod dialogs;
+pub mod flipbook_panel;
 pub mod lagoon_pucks;
+pub mod layer_panel;
 pub mod menu_bar;
+pub mod plugin_panel;
 pub mod top_toolbar;

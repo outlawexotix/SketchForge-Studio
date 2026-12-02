@@ -1,0 +1,1224 @@
+use std::fs;
+
+use crate::engine::file_io::{
+    encode_bmp, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
+    serialize_project_sfb,
+};
+use crate::state::{ActiveDialog, StudioState};
+use crate::types::{
+    BrushBaseType, ColorRgba, CursorMode, FxKind, FxLayerData, ImageAdjustParams, LagoonSide,
+    ResampleFilter, TextAlign, TextLayerData, ALL_FX_KINDS, AUTO_SAVE_INTERVALS_MS,
+    MAX_FLIPBOOK_FRAMES,
+};
+use crate::ui::layer_panel::show_fx_inspector_controls;
+use crate::ui::plugin_panel::{render_plugin_manager_ui, PluginPanelState};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrefsTab {
+    #[default]
+    General,
+    StylusPen,
+    FilesAutoSave,
+    Lagoon,
+    Hotkeys,
+    Backup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFormatChoice {
+    #[default]
+    Png,
+    Jpeg,
+    Bmp,
+    Tiff,
+    Psd,
+    Sfb,
+}
+
+pub struct DialogState {
+    pub last_dialog: ActiveDialog,
+
+    // NewCanvas
+    pub new_name: String,
+    pub new_w: u32,
+    pub new_h: u32,
+    pub new_bg: ColorRgba,
+
+    // CanvasSize
+    pub canvas_w: u32,
+    pub canvas_h: u32,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+
+    // ImageSize
+    pub img_w: u32,
+    pub img_h: u32,
+    pub img_lock_aspect: bool,
+    pub img_aspect: f32,
+    pub img_filter: ResampleFilter,
+
+    // ImageAdjust
+    pub adjust: ImageAdjustParams,
+
+    // TextEditor
+    pub text_data: TextLayerData,
+
+    // DiyBrush
+    pub diy_name: String,
+    pub diy_base: BrushBaseType,
+
+    // AddFxLayer
+    pub fx_kind: FxKind,
+    pub fx_name: String,
+    pub fx_data: FxLayerData,
+
+    // FlipBookProps
+    pub fb_fps: u32,
+    pub fb_frames: usize,
+
+    // ExportImage
+    pub export_fmt: ExportFormatChoice,
+    pub jpeg_quality: u8,
+
+    // Preferences
+    pub prefs_tab: PrefsTab,
+    pub scratch_strokes: Vec<Vec<(egui::Pos2, f32)>>,
+}
+
+impl Default for DialogState {
+    fn default() -> Self {
+        Self {
+            last_dialog: ActiveDialog::None,
+            new_name: "Untitled".to_string(),
+            new_w: 1920,
+            new_h: 1080,
+            new_bg: ColorRgba::WHITE,
+            canvas_w: 1280,
+            canvas_h: 720,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            img_w: 1280,
+            img_h: 720,
+            img_lock_aspect: true,
+            img_aspect: 1280.0 / 720.0,
+            img_filter: ResampleFilter::Bilinear,
+            adjust: ImageAdjustParams::default(),
+            text_data: TextLayerData {
+                text: "SketchForge Studio".to_string(),
+                font_size: 42.0,
+                x: 80.0,
+                y: 80.0,
+                ..Default::default()
+            },
+            diy_name: "Custom Brush".to_string(),
+            diy_base: BrushBaseType::Standard,
+            fx_kind: FxKind::Glow,
+            fx_name: "FX: Glow / Bloom".to_string(),
+            fx_data: FxLayerData::default_for(FxKind::Glow),
+            fb_fps: 24,
+            fb_frames: 12,
+            export_fmt: ExportFormatChoice::Png,
+            jpeg_quality: 92,
+            prefs_tab: PrefsTab::General,
+            scratch_strokes: Vec::new(),
+        }
+    }
+}
+
+/// Renders whichever modal `ActiveDialog` is currently open.
+pub fn show_dialogs(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    dlg: &mut DialogState,
+    plugin_ui: &mut PluginPanelState,
+) {
+    // Sync initial form state whenever a dialog opens
+    if state.active_dialog != dlg.last_dialog {
+        match state.active_dialog {
+            ActiveDialog::CanvasSize => {
+                dlg.canvas_w = state.doc.width;
+                dlg.canvas_h = state.doc.height;
+                dlg.anchor_x = 0.5;
+                dlg.anchor_y = 0.5;
+            }
+            ActiveDialog::ImageSize => {
+                dlg.img_w = state.doc.width;
+                dlg.img_h = state.doc.height;
+                dlg.img_aspect = state.doc.width.max(1) as f32 / state.doc.height.max(1) as f32;
+            }
+            ActiveDialog::ImageAdjust => {
+                dlg.adjust = ImageAdjustParams::default();
+                state.preview_adjust_params = Some(dlg.adjust.clone());
+                state.composite_dirty = true;
+            }
+            ActiveDialog::TextEditor => {
+                dlg.text_data.color = state.active_color;
+                dlg.text_data.x = (state.doc.width as f32 * 0.15).round();
+                dlg.text_data.y = (state.doc.height as f32 * 0.25).round();
+            }
+            ActiveDialog::FlipBookProps => {
+                dlg.fb_fps = state.flipbook.fps.clamp(1, 60);
+                dlg.fb_frames = state.flipbook.frames.len().clamp(1, MAX_FLIPBOOK_FRAMES);
+            }
+            ActiveDialog::None => {
+                if state.preview_adjust_params.is_some() {
+                    state.preview_adjust_params = None;
+                    state.composite_dirty = true;
+                }
+            }
+            _ => {}
+        }
+        dlg.last_dialog = state.active_dialog;
+    }
+
+    match state.active_dialog {
+        ActiveDialog::None => {}
+        ActiveDialog::NewCanvas => show_new_canvas_dialog(ctx, state, dlg),
+        ActiveDialog::CanvasSize => show_canvas_size_dialog(ctx, state, dlg),
+        ActiveDialog::ImageSize => show_image_size_dialog(ctx, state, dlg),
+        ActiveDialog::ImageAdjust => show_image_adjust_dialog(ctx, state, dlg),
+        ActiveDialog::TextEditor => show_text_editor_dialog(ctx, state, dlg),
+        ActiveDialog::DiyBrush => show_diy_brush_dialog(ctx, state, dlg),
+        ActiveDialog::AddFxLayer => show_add_fx_layer_dialog(ctx, state, dlg),
+        ActiveDialog::PluginManager => show_plugin_manager_dialog(ctx, state, plugin_ui),
+        ActiveDialog::McpServerInfo => show_mcp_server_info_dialog(ctx, state),
+        ActiveDialog::FlipBookProps => show_flipbook_props_dialog(ctx, state, dlg),
+        ActiveDialog::FlipBookExport => show_flipbook_export_dialog(ctx, state),
+        ActiveDialog::ExportImage => show_export_image_dialog(ctx, state, dlg),
+        ActiveDialog::Preferences => show_preferences_dialog(ctx, state, dlg),
+        ActiveDialog::MacroLoop => show_macro_loop_dialog(ctx, state),
+        ActiveDialog::Recovery => show_recovery_dialog(ctx, state),
+        ActiveDialog::About => show_about_dialog(ctx, state),
+    }
+}
+
+fn close_dialog(state: &mut StudioState) {
+    state.active_dialog = ActiveDialog::None;
+    if state.preview_adjust_params.is_some() {
+        state.preview_adjust_params = None;
+        state.composite_dirty = true;
+    }
+}
+
+fn show_new_canvas_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("New Canvas")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.text_edit_singleline(&mut dlg.new_name);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Presets:");
+                for (lbl, w, h) in [
+                    ("HD 1080p", 1920, 1080),
+                    ("720p", 1280, 720),
+                    ("Square 2K", 2048, 2048),
+                    ("4K UHD", 3840, 2160),
+                    ("Comic Page", 1600, 2400),
+                ] {
+                    if ui.small_button(lbl).clicked() {
+                        dlg.new_w = w;
+                        dlg.new_h = h;
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Width:");
+                ui.add(egui::DragValue::new(&mut dlg.new_w).range(16..=8192).suffix(" px"));
+                ui.label("Height:");
+                ui.add(egui::DragValue::new(&mut dlg.new_h).range(16..=8192).suffix(" px"));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Background:");
+                let mut rgb = [dlg.new_bg.r, dlg.new_bg.g, dlg.new_bg.b];
+                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                    dlg.new_bg = ColorRgba::rgb(rgb[0], rgb[1], rgb[2]);
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Create Canvas").clicked() {
+                    let name = if dlg.new_name.trim().is_empty() {
+                        "Untitled"
+                    } else {
+                        dlg.new_name.trim()
+                    };
+                    state.new_document(name, dlg.new_w, dlg.new_h, dlg.new_bg);
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_canvas_size_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Canvas Size")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Width:");
+                ui.add(egui::DragValue::new(&mut dlg.canvas_w).range(16..=8192).suffix(" px"));
+                ui.label("Height:");
+                ui.add(egui::DragValue::new(&mut dlg.canvas_h).range(16..=8192).suffix(" px"));
+            });
+            ui.add_space(6.0);
+            ui.label("Anchor (3×3):");
+            let anchors = [0.0_f32, 0.5, 1.0];
+            for &ay in &anchors {
+                ui.horizontal(|ui| {
+                    for &ax in &anchors {
+                        let sel = (dlg.anchor_x - ax).abs() < 0.01 && (dlg.anchor_y - ay).abs() < 0.01;
+                        let lbl = if sel { "●" } else { "○" };
+                        if ui.selectable_label(sel, lbl).clicked() {
+                            dlg.anchor_x = ax;
+                            dlg.anchor_y = ay;
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    state.resize_canvas(dlg.canvas_w, dlg.canvas_h, dlg.anchor_x, dlg.anchor_y);
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_image_size_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Image Size (Resample)")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Width:");
+                if ui
+                    .add(egui::DragValue::new(&mut dlg.img_w).range(16..=8192).suffix(" px"))
+                    .changed()
+                    && dlg.img_lock_aspect
+                {
+                    dlg.img_h = ((dlg.img_w as f32 / dlg.img_aspect).round() as u32).clamp(16, 8192);
+                }
+                ui.label("Height:");
+                if ui
+                    .add(egui::DragValue::new(&mut dlg.img_h).range(16..=8192).suffix(" px"))
+                    .changed()
+                    && dlg.img_lock_aspect
+                {
+                    dlg.img_w = ((dlg.img_h as f32 * dlg.img_aspect).round() as u32).clamp(16, 8192);
+                }
+            });
+            ui.checkbox(&mut dlg.img_lock_aspect, "Lock Aspect Ratio");
+
+            egui::ComboBox::from_label("Resampling Filter")
+                .selected_text(format!("{:?}", dlg.img_filter))
+                .show_ui(ui, |ui| {
+                    for f in [
+                        ResampleFilter::Nearest,
+                        ResampleFilter::Bilinear,
+                        ResampleFilter::Bicubic,
+                        ResampleFilter::Lanczos,
+                    ] {
+                        ui.selectable_value(&mut dlg.img_filter, f, format!("{f:?}"));
+                    }
+                });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Resize Image").clicked() {
+                    state.resize_image(dlg.img_w, dlg.img_h, dlg.img_filter);
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_image_adjust_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    let mut changed = false;
+    egui::Window::new("Image Adjustments (Live Preview)")
+        .open(&mut open)
+        .collapsible(false)
+        .default_pos(egui::pos2(80.0, 120.0))
+        .default_width(310.0)
+        .show(ctx, |ui| {
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.hue_shift, -180.0..=180.0).text("Hue (°)")).changed();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.saturation, -1.0..=1.0).text("Saturation")).changed();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.lightness, -1.0..=1.0).text("Lightness")).changed();
+            ui.separator();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.brightness, -1.0..=1.0).text("Brightness")).changed();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.contrast, -1.0..=1.0).text("Contrast")).changed();
+            ui.separator();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.red_balance, -1.0..=1.0).text("Red")).changed();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.green_balance, -1.0..=1.0).text("Green")).changed();
+            changed |= ui.add(egui::Slider::new(&mut dlg.adjust.blue_balance, -1.0..=1.0).text("Blue")).changed();
+            ui.separator();
+            ui.horizontal(|ui| {
+                changed |= ui.checkbox(&mut dlg.adjust.invert, "Invert").changed();
+                changed |= ui.checkbox(&mut dlg.adjust.grayscale, "Grayscale").changed();
+                changed |= ui.checkbox(&mut dlg.adjust.colorize, "Colorize").changed();
+            });
+
+            if changed {
+                state.preview_adjust_params = Some(dlg.adjust.clone());
+                state.composite_dirty = true;
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Apply").clicked() {
+                    let params = dlg.adjust.clone();
+                    state.apply_adjustments(&params);
+                    close_dialog(state);
+                }
+                if ui.button("Reset").clicked() {
+                    dlg.adjust = ImageAdjustParams::default();
+                    state.preview_adjust_params = Some(dlg.adjust.clone());
+                    state.composite_dirty = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_text_editor_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Add Text Layer")
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(340.0)
+        .show(ctx, |ui| {
+            ui.label("Text:");
+            ui.text_edit_multiline(&mut dlg.text_data.text);
+            ui.horizontal(|ui| {
+                ui.add(egui::Slider::new(&mut dlg.text_data.font_size, 8.0..=240.0).text("Size"));
+                ui.checkbox(&mut dlg.text_data.bold, "Bold");
+                ui.checkbox(&mut dlg.text_data.italic, "Italic");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Align:");
+                ui.selectable_value(&mut dlg.text_data.align, TextAlign::Left, "Left");
+                ui.selectable_value(&mut dlg.text_data.align, TextAlign::Center, "Center");
+                ui.selectable_value(&mut dlg.text_data.align, TextAlign::Right, "Right");
+                let mut arr = [
+                    dlg.text_data.color.r,
+                    dlg.text_data.color.g,
+                    dlg.text_data.color.b,
+                    dlg.text_data.color.a,
+                ];
+                if ui.color_edit_button_srgba_unmultiplied(&mut arr).changed() {
+                    dlg.text_data.color = ColorRgba::new(arr[0], arr[1], arr[2], arr[3]);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("X:");
+                ui.add(egui::DragValue::new(&mut dlg.text_data.x).range(0.0..=8192.0));
+                ui.label("Y:");
+                ui.add(egui::DragValue::new(&mut dlg.text_data.y).range(0.0..=8192.0));
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Add Text Layer").clicked() {
+                    state.add_text_layer(dlg.text_data.clone());
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_diy_brush_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Create Custom DIY Brush")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Brush Name:");
+                ui.text_edit_singleline(&mut dlg.diy_name);
+            });
+            egui::ComboBox::from_label("Base Engine")
+                .selected_text(format!("{:?}", dlg.diy_base))
+                .show_ui(ui, |ui| {
+                    for bt in [
+                        BrushBaseType::Standard,
+                        BrushBaseType::Marker,
+                        BrushBaseType::Eraser,
+                        BrushBaseType::Colorless,
+                        BrushBaseType::NaturalBlend,
+                        BrushBaseType::Smudge,
+                        BrushBaseType::SyntheticPaint,
+                        BrushBaseType::Glow,
+                        BrushBaseType::Textured,
+                    ] {
+                        ui.selectable_value(&mut dlg.diy_base, bt, format!("{bt:?}"));
+                    }
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Create & Edit").clicked() {
+                    let name = if dlg.diy_name.trim().is_empty() {
+                        "Custom Brush"
+                    } else {
+                        dlg.diy_name.trim()
+                    };
+                    state.create_custom_brush(dlg.diy_base, name);
+                    state.panels.brush_editor = true;
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_add_fx_layer_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Add Non-Destructive Special FX Layer")
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(380.0)
+        .show(ctx, |ui| {
+            ui.label("Choose Special FX Type (9 Live GPU/CPU Effects):");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for kind in ALL_FX_KINDS {
+                    let sel = dlg.fx_kind == kind;
+                    if ui.selectable_label(sel, kind.display_name()).clicked() {
+                        dlg.fx_kind = kind;
+                        dlg.fx_name = format!("FX: {}", kind.display_name());
+                        dlg.fx_data = FxLayerData::default_for(kind);
+                    }
+                }
+            });
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Layer Name:");
+                ui.text_edit_singleline(&mut dlg.fx_name);
+            });
+            ui.add_space(4.0);
+            show_fx_inspector_controls(ui, &mut dlg.fx_data);
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Add FX Layer").clicked() {
+                    let name = if dlg.fx_name.trim().is_empty() {
+                        format!("FX: {}", dlg.fx_kind.display_name())
+                    } else {
+                        dlg.fx_name.trim().to_string()
+                    };
+                    state.add_fx_layer(name, dlg.fx_data.clone());
+                    state.panels.layer_editor = true;
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_plugin_manager_dialog(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    plugin_ui: &mut PluginPanelState,
+) {
+    let mut open = true;
+    egui::Window::new("Plugin Manager")
+        .id(egui::Id::new("sf_plugin_manager_modal"))
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_size(egui::vec2(540.0, 400.0))
+        .show(ctx, |ui| {
+            render_plugin_manager_ui(ui, state, plugin_ui);
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_dialog(state);
+            }
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_mcp_server_info_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    let exe_path = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "sketchforge_native.exe".to_string());
+    let escaped = exe_path.replace('\\', "\\\\");
+    let config_snippet = format!(
+        "{{\n  \"mcpServers\": {{\n    \"sketchforge\": {{\n      \"command\": \"{escaped}\",\n      \"args\": [\"--mcp\"]\n    }}\n  }}\n}}"
+    );
+
+    egui::Window::new("MCP Server Info (Model Context Protocol)")
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(500.0)
+        .show(ctx, |ui| {
+            ui.label(
+                "SketchForge Studio includes a built-in native MCP JSON-RPC 2.0 server over stdio.",
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Launch this executable with `--mcp` to let AI assistants (Claude Desktop, Cursor, Windsurf, Antigravity) create canvases, paint brush strokes, manage layers & Special FX, run plugins, animate FlipBooks, and export PNG/PSD/GIF files.",
+                )
+                .small()
+                .weak(),
+            );
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Client Configuration Snippet:").strong());
+            let mut ro_snippet = config_snippet.clone();
+            ui.add(
+                egui::TextEdit::multiline(&mut ro_snippet)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(9),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Copy JSON Config").clicked() {
+                    ctx.copy_text(config_snippet.clone());
+                    state.show_toast("Copied MCP JSON config to clipboard");
+                }
+                if ui.button("Close").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_flipbook_props_dialog(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    dlg: &mut DialogState,
+) {
+    let mut open = true;
+    egui::Window::new("FlipBook Properties")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.add(egui::Slider::new(&mut dlg.fb_fps, 1..=60).text("Frame Rate (FPS)"));
+            ui.add(
+                egui::Slider::new(&mut dlg.fb_frames, 1..=MAX_FLIPBOOK_FRAMES)
+                    .text("Initial Frames")
+                    .logarithmic(true),
+            );
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Start New FlipBook").clicked() {
+                    state.start_new_flipbook(dlg.fb_fps, dlg.fb_frames);
+                    close_dialog(state);
+                }
+                if ui.button("Update FPS Only").clicked() {
+                    state.flipbook.fps = dlg.fb_fps;
+                    state.show_toast(format!("Set FlipBook FPS to {}", dlg.fb_fps));
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_flipbook_export_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    egui::Window::new("Export FlipBook Animation")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "Frames: {}  |  FPS: {}  |  Loop: {}",
+                state.flipbook.frames.len(),
+                state.flipbook.fps,
+                if state.flipbook.loop_playback { "Yes" } else { "No" }
+            ));
+            ui.add_space(6.0);
+            if ui.button("Export Animated GIF (.gif)...").clicked() {
+                state.export_flipbook_gif_dialog();
+                close_dialog(state);
+            }
+            if ui.button("Export PNG Image Sequence (Folder)...").clicked() {
+                state.export_flipbook_png_seq_dialog();
+                close_dialog(state);
+            }
+            if ui.button("Save FlipBook Project (.skba.json)...").clicked() {
+                state.export_flipbook_skba_dialog();
+                close_dialog(state);
+            }
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_dialog(state);
+            }
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_export_image_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Export Image / Project")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(format!("Canvas: {} × {} px", state.doc.width, state.doc.height));
+            ui.separator();
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Png, "PNG (Lossless RGBA)");
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Jpeg, "JPEG (Lossy RGB)");
+            if dlg.export_fmt == ExportFormatChoice::Jpeg {
+                ui.add(egui::Slider::new(&mut dlg.jpeg_quality, 10..=100).text("JPEG Quality"));
+            }
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Bmp, "BMP (24-bit Uncompressed)");
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Tiff, "TIFF (Uncompressed RGBA)");
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Psd, "Photoshop PSD (Layered)");
+            ui.radio_value(&mut dlg.export_fmt, ExportFormatChoice::Sfb, "SketchForge Project (.sfb.json)");
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Export...").clicked() {
+                    state.rebuild_composite();
+                    let (ext, filter_name) = match dlg.export_fmt {
+                        ExportFormatChoice::Png => ("png", "PNG"),
+                        ExportFormatChoice::Jpeg => ("jpg", "JPEG"),
+                        ExportFormatChoice::Bmp => ("bmp", "BMP"),
+                        ExportFormatChoice::Tiff => ("tiff", "TIFF"),
+                        ExportFormatChoice::Psd => ("psd", "Photoshop PSD"),
+                        ExportFormatChoice::Sfb => ("sfb.json", "SketchForge Project"),
+                    };
+                    let fname = format!("{}.{ext}", state.doc.name);
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(&fname)
+                        .add_filter(filter_name, &[if ext == "sfb.json" { "json" } else { ext }])
+                        .save_file()
+                    {
+                        let res = match dlg.export_fmt {
+                            ExportFormatChoice::Png => encode_png(&state.composite),
+                            ExportFormatChoice::Jpeg => {
+                                encode_jpeg(&state.composite, dlg.jpeg_quality)
+                            }
+                            ExportFormatChoice::Bmp => encode_bmp(&state.composite),
+                            ExportFormatChoice::Tiff => encode_tiff_rgba(&state.composite),
+                            ExportFormatChoice::Psd => {
+                                encode_psd_layered(&state.doc.layers, state.doc.width, state.doc.height)
+                            }
+                            ExportFormatChoice::Sfb => {
+                                serialize_project_sfb(&state.doc).map(|s| s.into_bytes())
+                            }
+                        };
+                        match res.and_then(|b| fs::write(&path, b).map_err(|e| e.to_string())) {
+                            Ok(()) => state.show_toast(format!("Exported {filter_name}")),
+                            Err(e) => state.show_toast(format!("Export failed: {e}")),
+                        }
+                    }
+                    close_dialog(state);
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_preferences_dialog(ctx: &egui::Context, state: &mut StudioState, dlg: &mut DialogState) {
+    let mut open = true;
+    egui::Window::new("Preferences")
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_size(egui::vec2(580.0, 470.0))
+        .show(ctx, |ui| {
+            // Tabs
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::General, "General");
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::StylusPen, "Stylus & Pen");
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::FilesAutoSave, "Files & Auto-Save");
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::Lagoon, "Lagoon");
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::Hotkeys, "Hotkeys");
+                ui.selectable_value(&mut dlg.prefs_tab, PrefsTab::Backup, "Backup");
+            });
+            ui.separator();
+
+            match dlg.prefs_tab {
+                PrefsTab::General => {
+                    ui.checkbox(&mut state.preferences.theme_dark, "Dark Neutral Studio Theme");
+                    egui::ComboBox::from_label("Canvas Cursor Mode")
+                        .selected_text(format!("{:?}", state.preferences.cursor_mode))
+                        .show_ui(ui, |ui| {
+                            for m in [
+                                CursorMode::BrushOutline,
+                                CursorMode::Crosshair,
+                                CursorMode::Dot,
+                                CursorMode::SystemDefault,
+                            ] {
+                                ui.selectable_value(&mut state.preferences.cursor_mode, m, format!("{m:?}"));
+                            }
+                        });
+                    ui.add(
+                        egui::Slider::new(&mut state.preferences.max_undo_steps, 5..=40)
+                            .text("Max Undo Steps"),
+                    );
+                    ui.checkbox(&mut state.preferences.show_rulers, "Show Canvas Rulers");
+                    ui.checkbox(&mut state.preferences.show_grid, "Show Pixel Grid Overlay");
+                }
+                PrefsTab::StylusPen => {
+                    show_stylus_pen_preferences(ui, state, dlg);
+                }
+                PrefsTab::FilesAutoSave => {
+                    ui.label("Idle Auto-Save Snapshot Interval:");
+                    ui.horizontal(|ui| {
+                        for &ms in &AUTO_SAVE_INTERVALS_MS {
+                            let lbl = if ms < 1000 {
+                                format!("{ms}ms")
+                            } else {
+                                format!("{}s", ms / 1000)
+                            };
+                            ui.selectable_value(
+                                &mut state.preferences.auto_save_interval_ms,
+                                ms,
+                                lbl,
+                            );
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Crash-recovery snapshots are automatically saved to your local app data folder when the canvas has unsaved edits.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
+                PrefsTab::Lagoon => {
+                    ui.checkbox(
+                        &mut state.preferences.lagoon_enabled,
+                        "Enable Corner Lagoon Radial Marking Menu",
+                    );
+                    egui::ComboBox::from_label("Lagoon Corner Position")
+                        .selected_text(format!("{:?}", state.preferences.lagoon_side))
+                        .show_ui(ui, |ui| {
+                            for side in [
+                                LagoonSide::BottomLeft,
+                                LagoonSide::BottomRight,
+                                LagoonSide::TopLeft,
+                                LagoonSide::TopRight,
+                            ] {
+                                ui.selectable_value(
+                                    &mut state.preferences.lagoon_side,
+                                    side,
+                                    format!("{side:?}"),
+                                );
+                            }
+                        });
+                }
+                PrefsTab::Hotkeys => {
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        egui::Grid::new("sf_hotkeys_grid").striped(true).show(ui, |ui| {
+                            ui.strong("Action");
+                            ui.strong("Shortcut");
+                            ui.end_row();
+                            for (act, key) in [
+                                ("Undo / Redo", "Ctrl+Z / Ctrl+Y"),
+                                ("New / Open / Save", "Ctrl+N / Ctrl+O / Ctrl+S"),
+                                ("Cut / Copy / Paste", "Ctrl+X / Ctrl+C / Ctrl+V"),
+                                ("Copy Merged", "Ctrl+Shift+C"),
+                                ("Select All / Deselect", "Ctrl+A / Ctrl+D"),
+                                ("Fit Canvas to Screen", "Ctrl+0"),
+                                ("Free Transform", "Ctrl+T"),
+                                ("Brush / Eraser / Eyedropper", "B / E / I"),
+                                ("Fill / Marquee / Lasso / Wand", "G / M / L / W"),
+                                ("Text / Crop / Pan / Zoom", "T / C / H / Z"),
+                                ("Toggle Last Brush", "S"),
+                                ("Toggle Transparent Color", "X"),
+                                ("Decrease / Increase Brush Size", "[ / ]"),
+                                ("Hide / Show Studio UI", "Tab"),
+                                ("Clear Layer / Selection", "Delete / Backspace"),
+                                ("Commit / Cancel Active Session", "Enter / Esc"),
+                            ] {
+                                ui.label(act);
+                                ui.monospace(key);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+                PrefsTab::Backup => {
+                    ui.label("Backup or restore your SketchForge Studio preferences JSON:");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Export Preferences...").clicked() {
+                            state.export_preferences_dialog();
+                        }
+                        if ui.button("Import Preferences...").clicked() {
+                            state.import_preferences_dialog();
+                        }
+                        if ui.button("Reset to Defaults").clicked() {
+                            state.reset_preferences();
+                        }
+                    });
+                }
+            }
+
+            ui.separator();
+            if ui.button("Done").clicked() {
+                close_dialog(state);
+            }
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_stylus_pen_preferences(
+    ui: &mut egui::Ui,
+    state: &mut StudioState,
+    dlg: &mut DialogState,
+) {
+    ui.columns(2, |cols| {
+        // Left column: calibration sliders & toggles
+        {
+            let ui = &mut cols[0];
+            let cal = &mut state.stylus_calibration;
+            ui.label(egui::RichText::new("Win32 WM_POINTER Pen Calibration").strong());
+            ui.add(
+                egui::Slider::new(&mut cal.pressure_offset, -0.5..=0.5).text("Pressure Offset"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cal.stylus_responsiveness, -1.0..=1.0)
+                    .text("Curve (Firm ↔ Soft)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cal.pressure_min, 0.0..=0.9).text("Min Pressure Clamp"),
+            );
+            ui.add(
+                egui::Slider::new(&mut cal.pressure_max, 0.1..=1.0).text("Max Pressure Clamp"),
+            );
+            if cal.pressure_max < cal.pressure_min.max(0.1) {
+                cal.pressure_max = cal.pressure_min.max(0.1);
+            }
+            ui.add(
+                egui::Slider::new(&mut cal.tilt_sensitivity, 0.0..=2.0).text("Tilt Sensitivity"),
+            );
+            ui.checkbox(
+                &mut cal.auto_eraser_on_invert,
+                "Auto-Eraser on Inverted Pen Tail",
+            );
+            ui.checkbox(
+                &mut cal.simulate_mouse_pressure,
+                "Simulate Velocity Pressure for Mouse",
+            );
+            ui.add_space(4.0);
+            if ui.small_button("Reset Calibration").clicked() {
+                *cal = crate::platform::StylusCalibration::default();
+            }
+
+            ui.separator();
+            // Live Win32 pen readout
+            let pen = state.live_pen;
+            let mapped = state.stylus_calibration.map_pressure(pen.pressure);
+            ui.label(egui::RichText::new("Live Hardware Telemetry").strong().small());
+            ui.monospace(format!(
+                "Device: {}  |  Contact: {}",
+                if pen.is_pen { "Win32 Pen" } else { "Mouse" },
+                if pen.in_contact { "DOWN" } else { "Hover/Up" }
+            ));
+            ui.monospace(format!(
+                "Raw P: {:.2} -> Mapped P: {:.2}",
+                pen.pressure, mapped
+            ));
+            ui.monospace(format!(
+                "Tilt X: {:.1}°  Y: {:.1}°  Rot: {:.0}°",
+                pen.tilt_x, pen.tilt_y, pen.rotation
+            ));
+            ui.monospace(format!(
+                "Inverted Eraser: {}  |  Barrel: {}",
+                pen.is_inverted_eraser, pen.barrel_button
+            ));
+        }
+
+        // Right column: Interactive Pressure Curve Graph + Live Test Scratch Pad
+        {
+            let ui = &mut cols[1];
+            ui.label(egui::RichText::new("Pressure Response Curve").strong().small());
+            let (graph_rect, graph_resp) =
+                ui.allocate_exact_size(egui::vec2(240.0, 125.0), egui::Sense::click_and_drag());
+            let p = ui.painter();
+            p.rect_filled(graph_rect, 4.0, egui::Color32::from_rgb(24, 27, 33));
+            p.rect_stroke(
+                graph_rect,
+                4.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(76, 84, 98)),
+            );
+
+            // Grid diagonal (linear reference)
+            p.line_segment(
+                [graph_rect.left_bottom(), graph_rect.right_top()],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(120, 130, 145, 70)),
+            );
+
+            // Drag graph vertically to adjust responsiveness directly
+            if graph_resp.dragged() {
+                let dy = -graph_resp.drag_delta().y * 0.01;
+                state.stylus_calibration.stylus_responsiveness =
+                    (state.stylus_calibration.stylus_responsiveness + dy).clamp(-1.0, 1.0);
+            }
+
+            // Plot curve
+            let samples = 48usize;
+            let mut pts = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let raw = i as f32 / samples as f32;
+                let mapped = state.stylus_calibration.map_pressure(raw);
+                pts.push(egui::pos2(
+                    graph_rect.left() + raw * graph_rect.width(),
+                    graph_rect.bottom() - mapped * graph_rect.height(),
+                ));
+            }
+            p.add(egui::Shape::line(
+                pts,
+                egui::Stroke::new(2.2_f32, egui::Color32::from_rgb(90, 190, 255)),
+            ));
+
+            // Live pen dot on curve
+            if state.live_pen.is_pen || state.live_pen.pressure > 0.0 {
+                let raw = state.live_pen.pressure.clamp(0.0, 1.0);
+                let mapped = state.stylus_calibration.map_pressure(raw);
+                let dot = egui::pos2(
+                    graph_rect.left() + raw * graph_rect.width(),
+                    graph_rect.bottom() - mapped * graph_rect.height(),
+                );
+                p.circle_filled(dot, 4.5, egui::Color32::from_rgb(255, 195, 65));
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Live Test Scratch Pad").strong().small());
+                if ui.small_button("Clear").clicked() {
+                    dlg.scratch_strokes.clear();
+                }
+            });
+            let (pad_rect, pad_resp) =
+                ui.allocate_exact_size(egui::vec2(240.0, 125.0), egui::Sense::click_and_drag());
+            let pad_p = ui.painter_at(pad_rect);
+            pad_p.rect_filled(pad_rect, 4.0, egui::Color32::from_rgb(245, 246, 248));
+            pad_p.rect_stroke(
+                pad_rect,
+                4.0,
+                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(90, 96, 110)),
+            );
+
+            if pad_resp.drag_started() {
+                dlg.scratch_strokes.push(Vec::new());
+            }
+            if pad_resp.dragged() {
+                if let Some(pos) = pad_resp.interact_pointer_pos() {
+                    let local = egui::pos2(pos.x - pad_rect.left(), pos.y - pad_rect.top());
+                    let pressure = if state.live_pen.is_pen {
+                        state.stylus_calibration.map_pressure(state.live_pen.pressure)
+                    } else {
+                        let delta = pad_resp.drag_delta().length();
+                        state
+                            .stylus_calibration
+                            .mouse_velocity_pressure(delta, 0.016)
+                    };
+                    if let Some(last) = dlg.scratch_strokes.last_mut() {
+                        last.push((local, pressure));
+                    }
+                }
+            }
+
+            for stroke in &dlg.scratch_strokes {
+                for seg in stroke.windows(2) {
+                    let a = pad_rect.left_top() + seg[0].0.to_vec2();
+                    let b = pad_rect.left_top() + seg[1].0.to_vec2();
+                    let w = (1.0 + seg[1].1 * 9.0).clamp(1.0, 12.0);
+                    pad_p.line_segment(
+                        [a, b],
+                        egui::Stroke::new(w, egui::Color32::from_rgb(28, 34, 46)),
+                    );
+                }
+            }
+        }
+    });
+}
+
+fn show_macro_loop_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    egui::Window::new("Action Macro Recorder & Player")
+        .open(&mut open)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Macro Name:");
+                ui.text_edit_singleline(&mut state.active_macro.name);
+            });
+            ui.horizontal(|ui| {
+                if state.is_recording_macro {
+                    if ui.button("⏹ Stop Recording").clicked() {
+                        state.stop_macro_recording();
+                    }
+                } else if ui.button("⏺ Start Recording").clicked() {
+                    state.start_macro_recording();
+                }
+                if ui.button("▶ Play").clicked() {
+                    let loops = state.macro_loop_count;
+                    state.play_macro(loops);
+                }
+                if ui.button("Save...").clicked() {
+                    state.save_macro_dialog();
+                }
+                if ui.button("Load...").clicked() {
+                    state.load_macro_dialog();
+                }
+            });
+            ui.add(egui::Slider::new(&mut state.macro_loop_count, 1..=50).text("Loop Count"));
+            ui.add(egui::Slider::new(&mut state.macro_speed, 0.25..=4.0).text("Speed"));
+            ui.separator();
+            ui.label(format!("Recorded Events ({}):", state.active_macro.events.len()));
+            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                for (i, ev) in state.active_macro.events.iter().enumerate() {
+                    ui.monospace(format!("{}. {:?}", i + 1, ev));
+                }
+            });
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_dialog(state);
+            }
+        });
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_recovery_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    egui::Window::new("Recover Unsaved Session")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label("An autosaved SketchForge Studio session was found.");
+            if let Some(ref doc) = state.recovery_doc {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Document: '{}' ({}×{}, {} layers)",
+                        doc.name,
+                        doc.width,
+                        doc.height,
+                        doc.layers.len()
+                    ))
+                    .weak(),
+                );
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Restore Session").clicked() {
+                    state.restore_recovery();
+                }
+                if ui.button("Discard Snapshot").clicked() {
+                    state.dismiss_recovery();
+                }
+            });
+        });
+    if !open {
+        state.dismiss_recovery();
+    }
+}
+
+fn show_about_dialog(ctx: &egui::Context, state: &mut StudioState) {
+    let mut open = true;
+    egui::Window::new("About SketchForge Studio")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.heading("SketchForge Studio Native v1.0.0");
+            ui.label("Clean-room Rust GPU-accelerated digital illustration & 2D FlipBook animation studio.");
+            ui.add_space(6.0);
+            ui.label("• 17 Brush Sets + DIY Brush Creator & Procedural Nib/Grain Textures");
+            ui.label("• 25 Blend Modes + 9 Non-Destructive Special FX Layers");
+            ui.label("• Native Win32 WM_POINTER Pen Pressure, Tilt & Auto-Eraser");
+            ui.label("• 2D FlipBook Animation Timeline (up to 1,000 frames, GIF/PNG/SKBA)");
+            ui.label("• Extensible JSON/External Plugin Architecture + Built-in MCP Server (--mcp)");
+            ui.separator();
+            if ui.button("Close").clicked() {
+                close_dialog(state);
+            }
+        });
+    if !open {
+        close_dialog(state);
+    }
+}

@@ -1,0 +1,647 @@
+use crate::state::{ActiveDialog, StudioState};
+use crate::types::{
+    AlphaMaskMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, LayerColorLabel, LayerKind,
+    ParticlePreset, ALL_BLEND_MODES,
+};
+
+#[derive(Default)]
+pub struct LayerPanelState {
+    pub renaming_layer_id: Option<String>,
+    pub rename_buffer: String,
+}
+
+/// Renders the floating Layers window with Raster/Group/Text/Special FX layers,
+/// Add Image as Layer, Live Special FX Inspector for all 9 FX types + Rasterize FX,
+/// 25 blend modes, Opacity, Lock, Lock Alpha, Clipping Mask, Alpha Mask, 8 Color Labels,
+/// Merge Down, Flatten, Duplicate, Delete, Rename, Reorder, and Background controls.
+pub fn show_layer_panel(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    ui_state: &mut LayerPanelState,
+) {
+    if !state.panels.layer_editor || state.ui_hidden || state.presentation_mode || state.auto_hiding_now
+    {
+        return;
+    }
+
+    let mut open = state.panels.layer_editor;
+    egui::Window::new("Layers")
+        .id(egui::Id::new("sf_layer_panel"))
+        .open(&mut open)
+        .default_pos(egui::pos2(1130.0, 96.0))
+        .default_size(egui::vec2(296.0, 560.0))
+        .resizable(true)
+        .show(ctx, |ui| {
+            // ---- Top Add Buttons ----
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                if ui.button("+ Layer").on_hover_text("Add Raster Layer").clicked() {
+                    state.add_raster_layer(None);
+                }
+                if ui.button("+ Group").on_hover_text("Add Layer Group").clicked() {
+                    state.add_layer_group(None);
+                }
+                if ui.button("+ Text").on_hover_text("Add Text Layer").clicked() {
+                    state.active_dialog = ActiveDialog::TextEditor;
+                }
+                if ui
+                    .button(egui::RichText::new("+ FX").color(egui::Color32::from_rgb(130, 210, 255)))
+                    .on_hover_text("Add Non-Destructive Special FX Layer")
+                    .clicked()
+                {
+                    state.active_dialog = ActiveDialog::AddFxLayer;
+                }
+                if ui
+                    .button("+ Image")
+                    .on_hover_text("Add Image as Layer (PNG/JPEG/BMP/GIF/TIFF)")
+                    .clicked()
+                {
+                    state.import_image_as_layer_dialog();
+                }
+            });
+
+            ui.separator();
+
+            // ---- Active Layer Controls ----
+            if let Some(active_idx) = state.active_layer_index() {
+                let mut blend_changed = None;
+                let mut dirty_composite = false;
+
+                if let Some(layer) = state.doc.layers.get_mut(active_idx) {
+                    ui.horizontal(|ui| {
+                        let mut mode = layer.blend_mode;
+                        egui::ComboBox::from_id_salt("sf_layer_blend_mode")
+                            .width(126.0)
+                            .selected_text(mode.display_name())
+                            .show_ui(ui, |ui| {
+                                for m in ALL_BLEND_MODES {
+                                    if ui.selectable_value(&mut mode, m, m.display_name()).changed() {
+                                        blend_changed = Some(m);
+                                    }
+                                }
+                            });
+
+                        let mut pct = (layer.opacity * 100.0).round();
+                        if ui
+                            .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"))
+                            .changed()
+                        {
+                            layer.opacity = (pct / 100.0).clamp(0.0, 1.0);
+                            dirty_composite = true;
+                        }
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        if ui
+                            .selectable_label(layer.locked, "Lock")
+                            .on_hover_text("Lock Layer Editing")
+                            .clicked()
+                        {
+                            layer.locked = !layer.locked;
+                        }
+                        if ui
+                            .selectable_label(layer.preserve_alpha, "Lock Alpha")
+                            .on_hover_text("Lock Transparency (Preserve Alpha)")
+                            .clicked()
+                        {
+                            layer.preserve_alpha = !layer.preserve_alpha;
+                        }
+                        if ui
+                            .selectable_label(layer.clipping_mask, "Clip")
+                            .on_hover_text("Clipping Mask to Layer Below")
+                            .clicked()
+                        {
+                            layer.clipping_mask = !layer.clipping_mask;
+                            dirty_composite = true;
+                        }
+
+                        egui::ComboBox::from_id_salt("sf_layer_alpha_mask")
+                            .width(86.0)
+                            .selected_text(match layer.alpha_mask_mode {
+                                AlphaMaskMode::None => "Mask: Off",
+                                AlphaMaskMode::Mask => "Mask: Alpha",
+                                AlphaMaskMode::InverseMask => "Mask: Inv",
+                            })
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_value(
+                                        &mut layer.alpha_mask_mode,
+                                        AlphaMaskMode::None,
+                                        "Off",
+                                    )
+                                    .changed()
+                                {
+                                    dirty_composite = true;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut layer.alpha_mask_mode,
+                                        AlphaMaskMode::Mask,
+                                        "Alpha Mask",
+                                    )
+                                    .changed()
+                                {
+                                    dirty_composite = true;
+                                }
+                                if ui
+                                    .selectable_value(
+                                        &mut layer.alpha_mask_mode,
+                                        AlphaMaskMode::InverseMask,
+                                        "Inverse Alpha",
+                                    )
+                                    .changed()
+                                {
+                                    dirty_composite = true;
+                                }
+                            });
+                    });
+
+                    // 8 Color Labels
+                    ui.horizontal(|ui| {
+                        ui.label("Tag:");
+                        for lbl in ALL_COLOR_LABELS {
+                            let c = label_color32(lbl);
+                            let selected = layer.color_label == lbl;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(egui::vec2(16.0, 14.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect, 3.0, c);
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    3.0,
+                                    egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+                                );
+                            }
+                            if resp.on_hover_text(format!("{lbl:?}")).clicked() {
+                                layer.color_label = lbl;
+                            }
+                        }
+                    });
+                }
+
+                if let Some(m) = blend_changed {
+                    state.set_active_layer_blend_mode(m);
+                }
+                if dirty_composite {
+                    state.composite_dirty = true;
+                }
+
+                // Layer Operations Bar
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    if ui.small_button("↑").on_hover_text("Move Layer Up").clicked()
+                        && active_idx + 1 < state.doc.layers.len()
+                    {
+                        state.reorder_layer(active_idx, active_idx + 1);
+                    }
+                    if ui.small_button("↓").on_hover_text("Move Layer Down").clicked()
+                        && active_idx > 0
+                    {
+                        state.reorder_layer(active_idx, active_idx - 1);
+                    }
+                    if ui.small_button("Dup").on_hover_text("Duplicate Layer").clicked() {
+                        state.duplicate_layer(active_idx);
+                    }
+                    if ui
+                        .add_enabled(active_idx > 0, egui::Button::new("Merge").small())
+                        .on_hover_text("Merge Down")
+                        .clicked()
+                    {
+                        state.merge_down();
+                    }
+                    if ui.small_button("Flatten").on_hover_text("Flatten All Layers").clicked() {
+                        state.flatten_all();
+                    }
+                    if ui
+                        .add_enabled(
+                            state.doc.layers.len() > 1,
+                            egui::Button::new("Del").small(),
+                        )
+                        .on_hover_text("Delete Active Layer")
+                        .clicked()
+                    {
+                        state.delete_layer(active_idx);
+                    }
+                });
+            }
+
+            ui.separator();
+
+            // ---- Layer Stack (Top-to-Bottom) ----
+            let mut select_layer_id: Option<String> = None;
+            let mut toggle_vis_idx: Option<usize> = None;
+            let mut commit_rename: Option<(usize, String)> = None;
+            let active_id = state.doc.active_layer_id.clone();
+
+            egui::ScrollArea::vertical()
+                .id_salt("sf_layers_scroll")
+                .max_height(210.0)
+                .show(ui, |ui| {
+                    for rev_i in (0..state.doc.layers.len()).rev() {
+                        let layer = &state.doc.layers[rev_i];
+                        let is_active = active_id.as_deref() == Some(layer.id.as_str());
+                        let is_renaming =
+                            ui_state.renaming_layer_id.as_deref() == Some(layer.id.as_str());
+
+                        let frame_fill = if is_active {
+                            egui::Color32::from_rgb(48, 66, 94)
+                        } else {
+                            egui::Color32::from_rgb(32, 35, 42)
+                        };
+
+                        egui::Frame::none()
+                            .fill(frame_fill)
+                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    // Color tag bar
+                                    let (bar_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(4.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(
+                                        bar_rect,
+                                        2.0,
+                                        label_color32(layer.color_label),
+                                    );
+
+                                    // Visibility toggle
+                                    let eye = if layer.visible { "👁" } else { "—" };
+                                    if ui.small_button(eye).clicked() {
+                                        toggle_vis_idx = Some(rev_i);
+                                    }
+
+                                    // Kind badge
+                                    let (badge_text, badge_color) = match layer.kind {
+                                        LayerKind::Raster => {
+                                            ("IMG", egui::Color32::from_rgb(150, 170, 200))
+                                        }
+                                        LayerKind::Group => {
+                                            ("GRP", egui::Color32::from_rgb(230, 190, 110))
+                                        }
+                                        LayerKind::Text => {
+                                            ("TXT", egui::Color32::from_rgb(160, 220, 160))
+                                        }
+                                        LayerKind::Effect => {
+                                            ("FX", egui::Color32::from_rgb(110, 210, 255))
+                                        }
+                                        LayerKind::Background => {
+                                            ("BG", egui::Color32::from_rgb(180, 180, 180))
+                                        }
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(format!("[{badge_text}]"))
+                                            .color(badge_color)
+                                            .small()
+                                            .strong(),
+                                    );
+
+                                    // Layer name / inline rename
+                                    if is_renaming {
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut ui_state.rename_buffer)
+                                                .desired_width(120.0),
+                                        );
+                                        if resp.lost_focus()
+                                            || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        {
+                                            commit_rename =
+                                                Some((rev_i, ui_state.rename_buffer.clone()));
+                                            ui_state.renaming_layer_id = None;
+                                        }
+                                    } else {
+                                        let mut title = layer.name.clone();
+                                        if layer.clipping_mask {
+                                            title = format!("↳ {title}");
+                                        }
+                                        if layer.locked {
+                                            title.push_str(" 🔒");
+                                        }
+                                        let resp = ui.selectable_label(is_active, title);
+                                        if resp.clicked() {
+                                            select_layer_id = Some(layer.id.clone());
+                                        }
+                                        if resp.double_clicked() {
+                                            ui_state.renaming_layer_id = Some(layer.id.clone());
+                                            ui_state.rename_buffer = layer.name.clone();
+                                        }
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{:.0}%",
+                                                    layer.opacity * 100.0
+                                                ))
+                                                .small()
+                                                .weak(),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                });
+
+            if let Some(id) = select_layer_id {
+                state.select_layer(&id);
+            }
+            if let Some(idx) = toggle_vis_idx {
+                if let Some(l) = state.doc.layers.get_mut(idx) {
+                    l.visible = !l.visible;
+                    state.composite_dirty = true;
+                }
+            }
+            if let Some((idx, new_name)) = commit_rename {
+                if !new_name.trim().is_empty() {
+                    if let Some(l) = state.doc.layers.get_mut(idx) {
+                        l.name = new_name.trim().to_string();
+                    }
+                }
+            }
+
+            // ---- Live Special FX Inspector ----
+            if let Some(active_idx) = state.active_layer_index() {
+                let is_fx = state
+                    .doc
+                    .layers
+                    .get(active_idx)
+                    .map(|l| l.kind == LayerKind::Effect)
+                    .unwrap_or(false);
+                if is_fx {
+                    ui.separator();
+                    let mut fx_changed = false;
+                    let mut do_rasterize = false;
+
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new("✦ Live Special FX Inspector")
+                            .color(egui::Color32::from_rgb(110, 210, 255))
+                            .strong(),
+                    )
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        if let Some(layer) = state.doc.layers.get_mut(active_idx) {
+                            if let Some(ref mut fx) = layer.fx_data {
+                                fx_changed |= show_fx_inspector_controls(ui, fx);
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if ui
+                            .button("Rasterize FX Layer")
+                            .on_hover_text("Bake this Special FX layer into a Raster pixel layer")
+                            .clicked()
+                        {
+                            do_rasterize = true;
+                        }
+                    });
+
+                    if fx_changed {
+                        state.composite_dirty = true;
+                    }
+                    if do_rasterize {
+                        state.rasterize_active_fx_layer();
+                    }
+                }
+            }
+
+            ui.separator();
+
+            // ---- Background Row ----
+            ui.horizontal(|ui| {
+                let eye = if state.doc.background_visible {
+                    "👁"
+                } else {
+                    "—"
+                };
+                if ui.small_button(eye).clicked() {
+                    state.doc.background_visible = !state.doc.background_visible;
+                    state.composite_dirty = true;
+                }
+                ui.label(egui::RichText::new("Background").strong());
+                let mut bg = [
+                    state.doc.background_color.r,
+                    state.doc.background_color.g,
+                    state.doc.background_color.b,
+                ];
+                if ui.color_edit_button_srgb(&mut bg).changed() {
+                    state.doc.background_color = ColorRgba::rgb(bg[0], bg[1], bg[2]);
+                    state.composite_dirty = true;
+                }
+            });
+        });
+    state.panels.layer_editor = open;
+}
+
+const ALL_COLOR_LABELS: [LayerColorLabel; 8] = [
+    LayerColorLabel::None,
+    LayerColorLabel::Red,
+    LayerColorLabel::Orange,
+    LayerColorLabel::Yellow,
+    LayerColorLabel::Green,
+    LayerColorLabel::Blue,
+    LayerColorLabel::Purple,
+    LayerColorLabel::Gray,
+];
+
+fn label_color32(lbl: LayerColorLabel) -> egui::Color32 {
+    match lbl {
+        LayerColorLabel::None => egui::Color32::from_rgb(65, 70, 80),
+        LayerColorLabel::Red => egui::Color32::from_rgb(228, 76, 76),
+        LayerColorLabel::Orange => egui::Color32::from_rgb(240, 148, 58),
+        LayerColorLabel::Yellow => egui::Color32::from_rgb(240, 212, 68),
+        LayerColorLabel::Green => egui::Color32::from_rgb(82, 198, 118),
+        LayerColorLabel::Blue => egui::Color32::from_rgb(76, 152, 240),
+        LayerColorLabel::Purple => egui::Color32::from_rgb(168, 108, 240),
+        LayerColorLabel::Gray => egui::Color32::from_rgb(150, 155, 165),
+    }
+}
+
+fn edit_color_rgba(ui: &mut egui::Ui, label: &str, c: &mut ColorRgba) -> bool {
+    let mut arr = [c.r, c.g, c.b, c.a];
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if ui.color_edit_button_srgba_unmultiplied(&mut arr).changed() {
+            *c = ColorRgba::new(arr[0], arr[1], arr[2], arr[3]);
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// Renders live controls for all 9 `FxLayerData` variants. Returns true if any parameter changed.
+pub fn show_fx_inspector_controls(ui: &mut egui::Ui, fx: &mut FxLayerData) -> bool {
+    let mut changed = false;
+    match fx {
+        FxLayerData::ExtractOutline {
+            threshold,
+            thickness,
+            color,
+            overlay_original,
+        } => {
+            ui.label(egui::RichText::new("Extract Outline (Sobel)").weak().small());
+            changed |= ui.add(egui::Slider::new(threshold, 0.02..=0.95).text("Threshold")).changed();
+            changed |= ui.add(egui::Slider::new(thickness, 1.0..=12.0).text("Thickness")).changed();
+            changed |= edit_color_rgba(ui, "Line Color:", color);
+            changed |= ui.checkbox(overlay_original, "Overlay on Original").changed();
+        }
+        FxLayerData::Glow {
+            radius,
+            intensity,
+            threshold,
+            color_tint,
+            inner,
+        } => {
+            ui.label(egui::RichText::new("Glow / Bloom").weak().small());
+            changed |= ui.add(egui::Slider::new(radius, 0.5..=48.0).text("Radius")).changed();
+            changed |= ui.add(egui::Slider::new(intensity, 0.1..=4.0).text("Intensity")).changed();
+            changed |= ui.add(egui::Slider::new(threshold, 0.0..=0.98).text("Threshold")).changed();
+            changed |= ui.checkbox(inner, "Inner Glow").changed();
+
+            let mut use_tint = color_tint.is_some();
+            if ui.checkbox(&mut use_tint, "Custom Color Tint").changed() {
+                *color_tint = if use_tint {
+                    Some(ColorRgba::rgb(120, 210, 255))
+                } else {
+                    None
+                };
+                changed = true;
+            }
+            if let Some(ref mut tint) = color_tint {
+                changed |= edit_color_rgba(ui, "Tint:", tint);
+            }
+        }
+        FxLayerData::Particles {
+            preset,
+            count,
+            size,
+            angle_deg,
+            speed,
+            color,
+            seed,
+        } => {
+            ui.label(egui::RichText::new("Procedural Particles").weak().small());
+            egui::ComboBox::from_label("Preset")
+                .selected_text(format!("{preset:?}"))
+                .show_ui(ui, |ui| {
+                    for p in [
+                        ParticlePreset::Sparks,
+                        ParticlePreset::Embers,
+                        ParticlePreset::Snowflakes,
+                        ParticlePreset::Starlight,
+                        ParticlePreset::Rain,
+                        ParticlePreset::DustMotes,
+                    ] {
+                        if ui.selectable_value(preset, p, format!("{p:?}")).changed() {
+                            changed = true;
+                        }
+                    }
+                });
+            changed |= ui.add(egui::Slider::new(count, 1..=1000).text("Count")).changed();
+            changed |= ui.add(egui::Slider::new(size, 0.5..=24.0).text("Size")).changed();
+            changed |= ui.add(egui::Slider::new(angle_deg, -180.0..=180.0).text("Angle (°)")).changed();
+            changed |= ui.add(egui::Slider::new(speed, 0.0..=40.0).text("Speed")).changed();
+            changed |= edit_color_rgba(ui, "Particle Color:", color);
+            ui.horizontal(|ui| {
+                ui.label(format!("Seed: {seed}"));
+                if ui.small_button("Randomize Seed").clicked() {
+                    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    changed = true;
+                }
+            });
+        }
+        FxLayerData::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color,
+            opacity,
+        } => {
+            ui.label(egui::RichText::new("Drop Shadow").weak().small());
+            changed |= ui.add(egui::Slider::new(offset_x, -64.0..=64.0).text("Offset X")).changed();
+            changed |= ui.add(egui::Slider::new(offset_y, -64.0..=64.0).text("Offset Y")).changed();
+            changed |= ui.add(egui::Slider::new(blur_radius, 0.0..=32.0).text("Blur")).changed();
+            changed |= ui.add(egui::Slider::new(opacity, 0.0..=1.0).text("Opacity")).changed();
+            changed |= edit_color_rgba(ui, "Shadow Color:", color);
+        }
+        FxLayerData::ChromaticAberration {
+            shift_x,
+            shift_y,
+            glitch_scanlines,
+            seed,
+        } => {
+            ui.label(egui::RichText::new("Chromatic Aberration / Glitch").weak().small());
+            changed |= ui.add(egui::Slider::new(shift_x, -32.0..=32.0).text("Shift X")).changed();
+            changed |= ui.add(egui::Slider::new(shift_y, -32.0..=32.0).text("Shift Y")).changed();
+            changed |= ui
+                .add(egui::Slider::new(glitch_scanlines, 0.0..=1.0).text("Glitch"))
+                .changed();
+            ui.horizontal(|ui| {
+                ui.label(format!("Seed: {seed}"));
+                if ui.small_button("Randomize").clicked() {
+                    *seed = seed.wrapping_add(9973);
+                    changed = true;
+                }
+            });
+        }
+        FxLayerData::Halftone {
+            cell_size,
+            angle_deg,
+            ink_color,
+            pattern,
+        } => {
+            ui.label(egui::RichText::new("Halftone Screen").weak().small());
+            egui::ComboBox::from_label("Pattern")
+                .selected_text(format!("{pattern:?}"))
+                .show_ui(ui, |ui| {
+                    for p in [HalftonePattern::Dot, HalftonePattern::Line, HalftonePattern::Cross] {
+                        if ui.selectable_value(pattern, p, format!("{p:?}")).changed() {
+                            changed = true;
+                        }
+                    }
+                });
+            changed |= ui.add(egui::Slider::new(cell_size, 2.0..=32.0).text("Cell Size")).changed();
+            changed |= ui.add(egui::Slider::new(angle_deg, 0.0..=180.0).text("Angle (°)")).changed();
+            changed |= edit_color_rgba(ui, "Ink Color:", ink_color);
+        }
+        FxLayerData::Blur {
+            radius,
+            angle_deg,
+            mode,
+        } => {
+            ui.label(egui::RichText::new("Live Blur").weak().small());
+            egui::ComboBox::from_label("Blur Mode")
+                .selected_text(format!("{mode:?}"))
+                .show_ui(ui, |ui| {
+                    for m in [BlurMode::Gaussian, BlurMode::Motion, BlurMode::Radial] {
+                        if ui.selectable_value(mode, m, format!("{m:?}")).changed() {
+                            changed = true;
+                        }
+                    }
+                });
+            changed |= ui.add(egui::Slider::new(radius, 0.0..=48.0).text("Radius")).changed();
+            if matches!(mode, BlurMode::Motion) {
+                changed |= ui.add(egui::Slider::new(angle_deg, -180.0..=180.0).text("Angle (°)")).changed();
+            }
+        }
+        FxLayerData::Pixelate { block_size } => {
+            ui.label(egui::RichText::new("Pixelate / Mosaic").weak().small());
+            changed |= ui.add(egui::Slider::new(block_size, 1..=64).text("Block Size")).changed();
+        }
+        FxLayerData::Emboss {
+            angle_deg,
+            strength,
+            height,
+        } => {
+            ui.label(egui::RichText::new("Emboss / Relief").weak().small());
+            changed |= ui.add(egui::Slider::new(angle_deg, 0.0..=360.0).text("Light Angle (°)")).changed();
+            changed |= ui.add(egui::Slider::new(strength, 0.1..=5.0).text("Strength")).changed();
+            changed |= ui.add(egui::Slider::new(height, 0.5..=8.0).text("Height")).changed();
+        }
+    }
+    changed
+}
