@@ -205,6 +205,8 @@ fn composite_single_layer(
     clipping_base: Option<&PixelBuffer>,
     w: u32,
     h: u32,
+    bg: ColorRgba,
+    bg_visible: bool,
     frame_index: usize,
 ) -> Option<PixelBuffer> {
     if !layer.visible {
@@ -215,8 +217,35 @@ fn composite_single_layer(
         let Some(fx) = layer.fx_data.as_ref() else {
             return None;
         };
-        let fx_buf = render_fx_layer(dst, fx, frame_index);
+        let mut fx_buf = render_fx_layer(dst, fx, frame_index);
         let mode = if fx_replaces_below(fx) && layer.blend_mode == BlendMode::Normal {
+            // For ExtractOutline in Line-Art Only mode, keep the paper background visible underneath
+            // so dark ink outlines don't disappear against a dark viewport surround.
+            if matches!(
+                fx,
+                crate::types::FxLayerData::ExtractOutline {
+                    overlay_original: false,
+                    ..
+                }
+            ) && bg_visible
+                && !layer.clipping_mask
+            {
+                let mut paper = PixelBuffer::new_filled(w, h, bg);
+                composite_buffer_over(
+                    &mut paper,
+                    &fx_buf,
+                    &CompositeOptions {
+                        mode: BlendMode::Normal,
+                        opacity: 1.0,
+                        preserve_alpha: false,
+                        clipping_base: None,
+                        alpha_mask: None,
+                        inverse_alpha_mask: None,
+                        selection_mask: None,
+                    },
+                );
+                fx_buf = paper;
+            }
             BlendMode::Replace
         } else {
             layer.blend_mode
@@ -335,6 +364,8 @@ fn composite_layers_internal(
             last_base_for_clip.as_ref(),
             w,
             h,
+            bg,
+            bg_visible,
             frame_index,
         );
 
@@ -380,7 +411,16 @@ pub fn merge_layer_down(
     let clip_ref = merged_buf.clone();
 
     if top.visible {
-        composite_single_layer(&mut merged_buf, &top, Some(&clip_ref), w, h, frame_index);
+        composite_single_layer(
+            &mut merged_buf,
+            &top,
+            Some(&clip_ref),
+            w,
+            h,
+            ColorRgba::TRANSPARENT,
+            false,
+            frame_index,
+        );
     }
 
     layers[index - 1].kind = LayerKind::Raster;

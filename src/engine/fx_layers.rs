@@ -38,10 +38,8 @@ fn next_f32(state: &mut u64) -> f32 {
 pub fn fx_replaces_below(fx: &FxLayerData) -> bool {
     match fx {
         FxLayerData::Particles { .. } | FxLayerData::Glow { .. } => false,
-        FxLayerData::ExtractOutline {
-            overlay_original, ..
-        } => *overlay_original,
-        FxLayerData::DropShadow { .. }
+        FxLayerData::ExtractOutline { .. }
+        | FxLayerData::DropShadow { .. }
         | FxLayerData::ChromaticAberration { .. }
         | FxLayerData::Halftone { .. }
         | FxLayerData::Blur { .. }
@@ -224,14 +222,21 @@ fn render_extract_outline(
     let h = src.height as usize;
     let thresh = threshold.clamp(0.0, 1.0);
 
+    let mut r_grid = vec![0.0_f32; w * h];
+    let mut g_grid = vec![0.0_f32; w * h];
+    let mut b_grid = vec![0.0_f32; w * h];
     let mut lum_grid = vec![0.0_f32; w * h];
     let mut alpha_grid = vec![0.0_f32; w * h];
     for y in 0..h {
         for x in 0..w {
             let px = src.get_pixel(x as i32, y as i32);
             let a = px.a as f32 / 255.0;
-            lum_grid[y * w + x] = luma(px) * a;
-            alpha_grid[y * w + x] = a;
+            let idx = y * w + x;
+            r_grid[idx] = (px.r as f32 / 255.0) * a;
+            g_grid[idx] = (px.g as f32 / 255.0) * a;
+            b_grid[idx] = (px.b as f32 / 255.0) * a;
+            lum_grid[idx] = luma(px) * a;
+            alpha_grid[idx] = a;
         }
     }
 
@@ -259,9 +264,14 @@ fn render_extract_outline(
                 (gx * gx + gy * gy).sqrt() * 0.25
             };
 
-            let mag = sobel(&lum_grid).max(sobel(&alpha_grid));
+            let mag = sobel(&lum_grid)
+                .max(sobel(&r_grid))
+                .max(sobel(&g_grid))
+                .max(sobel(&b_grid))
+                .max(sobel(&alpha_grid));
             if mag >= thresh {
-                let norm = ((mag - thresh) / (1.0 - thresh).max(0.05)).clamp(0.0, 1.0);
+                let gain = ((1.0 - thresh) * 0.35).max(0.05);
+                let norm = ((mag - thresh) / gain).clamp(0.0, 1.0);
                 edges[(y as usize) * w + (x as usize)] = norm;
             }
         }

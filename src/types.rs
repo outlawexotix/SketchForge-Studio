@@ -499,8 +499,8 @@ impl FxLayerData {
     pub fn default_for(kind: FxKind) -> Self {
         match kind {
             FxKind::ExtractOutline => FxLayerData::ExtractOutline {
-                threshold: 0.2,
-                thickness: 1.5,
+                threshold: 0.10,
+                thickness: 2.0,
                 color: ColorRgba::BLACK,
                 overlay_original: false,
             },

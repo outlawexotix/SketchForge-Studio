@@ -8,6 +8,7 @@ use crate::types::{
 pub struct LayerPanelState {
     pub renaming_layer_id: Option<String>,
     pub rename_buffer: String,
+    pub dragging_layer_idx: Option<usize>,
 }
 
 /// Renders the floating Layers window with Raster/Group/Text/Special FX layers,
@@ -188,17 +189,43 @@ pub fn show_layer_panel(
                 }
 
                 // Layer Operations Bar
+                let layer_count = state.doc.layers.len();
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    if ui.small_button("↑").on_hover_text("Move Layer Up").clicked()
-                        && active_idx + 1 < state.doc.layers.len()
+                    if ui
+                        .add_enabled(active_idx + 1 < layer_count, egui::Button::new("⤒").small())
+                        .on_hover_text("Move Layer to Top")
+                        .clicked()
+                    {
+                        state.reorder_layer(active_idx, layer_count - 1);
+                    }
+                    if ui
+                        .add_enabled(active_idx + 1 < layer_count, egui::Button::new("↑").small())
+                        .on_hover_text("Move Layer Up")
+                        .clicked()
                     {
                         state.reorder_layer(active_idx, active_idx + 1);
                     }
-                    if ui.small_button("↓").on_hover_text("Move Layer Down").clicked()
-                        && active_idx > 0
+                    if ui
+                        .add_enabled(active_idx > 0, egui::Button::new("↓").small())
+                        .on_hover_text("Move Layer Down")
+                        .clicked()
                     {
                         state.reorder_layer(active_idx, active_idx - 1);
+                    }
+                    if ui
+                        .add_enabled(active_idx > 0, egui::Button::new("⤓").small())
+                        .on_hover_text("Move Layer to Bottom")
+                        .clicked()
+                    {
+                        state.reorder_layer(active_idx, 0);
+                    }
+                    if ui
+                        .small_button("Move")
+                        .on_hover_text("Move / Scale / Rotate Active Layer on Canvas (Free Transform)")
+                        .clicked()
+                    {
+                        state.begin_transform_session();
                     }
                     if ui.small_button("Dup").on_hover_text("Duplicate Layer").clicked() {
                         state.duplicate_layer(active_idx);
@@ -213,11 +240,11 @@ pub fn show_layer_panel(
                     if ui.small_button("Flatten").on_hover_text("Flatten All Layers").clicked() {
                         state.flatten_all();
                     }
+                    if ui.small_button("Clear").on_hover_text("Clear Active Layer").clicked() {
+                        state.clear_active_layer();
+                    }
                     if ui
-                        .add_enabled(
-                            state.doc.layers.len() > 1,
-                            egui::Button::new("Del").small(),
-                        )
+                        .add_enabled(layer_count > 1, egui::Button::new("Del").small())
                         .on_hover_text("Delete Active Layer")
                         .clicked()
                     {
@@ -228,34 +255,57 @@ pub fn show_layer_panel(
 
             ui.separator();
 
-            // ---- Layer Stack (Top-to-Bottom) ----
+            // ---- Layer Stack (Top-to-Bottom, with Drag-and-Drop & Per-Row ▲/▼) ----
             let mut select_layer_id: Option<String> = None;
             let mut toggle_vis_idx: Option<usize> = None;
             let mut commit_rename: Option<(usize, String)> = None;
+            let mut reorder_op: Option<(usize, usize)> = None;
             let active_id = state.doc.active_layer_id.clone();
+            let total_layers = state.doc.layers.len();
+            let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+            let pointer_released = ui.input(|i| i.pointer.any_released());
+            let mut hovered_drop_idx: Option<usize> = None;
 
             egui::ScrollArea::vertical()
                 .id_salt("sf_layers_scroll")
-                .max_height(210.0)
+                .max_height(260.0)
                 .show(ui, |ui| {
-                    for rev_i in (0..state.doc.layers.len()).rev() {
+                    for rev_i in (0..total_layers).rev() {
                         let layer = &state.doc.layers[rev_i];
                         let is_active = active_id.as_deref() == Some(layer.id.as_str());
+                        let is_dragging_this = ui_state.dragging_layer_idx == Some(rev_i);
                         let is_renaming =
                             ui_state.renaming_layer_id.as_deref() == Some(layer.id.as_str());
 
-                        let frame_fill = if is_active {
+                        let frame_fill = if is_dragging_this {
+                            egui::Color32::from_rgb(64, 96, 148)
+                        } else if is_active {
                             egui::Color32::from_rgb(48, 66, 94)
                         } else {
                             egui::Color32::from_rgb(32, 35, 42)
                         };
 
-                        egui::Frame::none()
+                        let row_resp = egui::Frame::none()
                             .fill(frame_fill)
                             .rounding(4.0)
                             .inner_margin(egui::Margin::symmetric(6.0, 4.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
+                                    // Drag handle (drag vertically to reorder in stack)
+                                    let drag_resp = ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new("☰")
+                                                    .color(egui::Color32::from_gray(145)),
+                                            )
+                                            .sense(egui::Sense::click_and_drag()),
+                                        )
+                                        .on_hover_text("Drag to reorder layer in stack");
+                                    if drag_resp.drag_started() {
+                                        ui_state.dragging_layer_idx = Some(rev_i);
+                                        select_layer_id = Some(layer.id.clone());
+                                    }
+
                                     // Color tag bar
                                     let (bar_rect, _) = ui.allocate_exact_size(
                                         egui::vec2(4.0, 20.0),
@@ -302,7 +352,7 @@ pub fn show_layer_panel(
                                     if is_renaming {
                                         let resp = ui.add(
                                             egui::TextEdit::singleline(&mut ui_state.rename_buffer)
-                                                .desired_width(120.0),
+                                                .desired_width(100.0),
                                         );
                                         if resp.lost_focus()
                                             || ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -332,6 +382,26 @@ pub fn show_layer_panel(
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    rev_i > 0,
+                                                    egui::Button::new("▼").small(),
+                                                )
+                                                .on_hover_text("Move Down")
+                                                .clicked()
+                                            {
+                                                reorder_op = Some((rev_i, rev_i - 1));
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    rev_i + 1 < total_layers,
+                                                    egui::Button::new("▲").small(),
+                                                )
+                                                .on_hover_text("Move Up")
+                                                .clicked()
+                                            {
+                                                reorder_op = Some((rev_i, rev_i + 1));
+                                            }
                                             ui.label(
                                                 egui::RichText::new(format!(
                                                     "{:.0}%",
@@ -344,11 +414,45 @@ pub fn show_layer_panel(
                                     );
                                 });
                             });
+
+                        if let (Some(drag_from), Some(ppos)) =
+                            (ui_state.dragging_layer_idx, pointer_pos)
+                        {
+                            if row_resp.response.rect.contains(ppos) && drag_from != rev_i {
+                                hovered_drop_idx = Some(rev_i);
+                                let y = if drag_from < rev_i {
+                                    row_resp.response.rect.top()
+                                } else {
+                                    row_resp.response.rect.bottom()
+                                };
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(row_resp.response.rect.left(), y),
+                                        egui::pos2(row_resp.response.rect.right(), y),
+                                    ],
+                                    egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(90, 175, 255)),
+                                );
+                            }
+                        }
                     }
                 });
 
+            if let Some(drag_from) = ui_state.dragging_layer_idx {
+                if pointer_released {
+                    if let Some(drop_to) = hovered_drop_idx {
+                        if drag_from != drop_to {
+                            reorder_op = Some((drag_from, drop_to));
+                        }
+                    }
+                    ui_state.dragging_layer_idx = None;
+                }
+            }
+
             if let Some(id) = select_layer_id {
                 state.select_layer(&id);
+            }
+            if let Some((from, to)) = reorder_op {
+                state.reorder_layer(from, to);
             }
             if let Some(idx) = toggle_vis_idx {
                 if let Some(l) = state.doc.layers.get_mut(idx) {
