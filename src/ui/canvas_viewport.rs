@@ -21,6 +21,20 @@ use crate::types::{
     SymmetryMode, ToolId,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformHandle {
+    Move,
+    CornerTL,
+    CornerTR,
+    CornerBR,
+    CornerBL,
+    EdgeTop,
+    EdgeRight,
+    EdgeBottom,
+    EdgeLeft,
+    Rotate,
+}
+
 /// Transient per-frame interaction state owned by the canvas viewport.
 pub struct CanvasViewport {
     pub stroke_session: Option<StrokeSession>,
@@ -35,6 +49,9 @@ pub struct CanvasViewport {
     pub last_pointer_time: Instant,
     pub cursor_canvas_pos: Option<Point2D>,
     pub pen_hook_installed: bool,
+    pub transform_drag_handle: Option<TransformHandle>,
+    pub transform_drag_start_canvas: Option<Point2D>,
+    pub transform_start_params: Option<(f32, f32, f32, f32, f32)>,
 }
 
 impl Default for CanvasViewport {
@@ -58,6 +75,9 @@ impl CanvasViewport {
             last_pointer_time: Instant::now(),
             cursor_canvas_pos: None,
             pen_hook_installed: false,
+            transform_drag_handle: None,
+            transform_drag_start_canvas: None,
+            transform_start_params: None,
         }
     }
 
@@ -241,7 +261,7 @@ impl CanvasViewport {
             return;
         }
         if state.transform_tool.is_some() {
-            self.handle_transform_interaction(response, center, state);
+            self.handle_transform_interaction(ctx, response, center, state);
             return;
         }
 
@@ -780,20 +800,172 @@ impl CanvasViewport {
         }
     }
 
+    fn transform_box_points(
+        state: &StudioState,
+        dx: f32,
+        dy: f32,
+        scale_x: f32,
+        scale_y: f32,
+        rotation_rad: f32,
+    ) -> ([Point2D; 4], [Point2D; 4], Point2D, Point2D) {
+        let w = state.doc.width as f32;
+        let h = state.doc.height as f32;
+        let cx = w * 0.5 + dx;
+        let cy = h * 0.5 + dy;
+        let hw = w * 0.5 * scale_x.abs().max(0.05);
+        let hh = h * 0.5 * scale_y.abs().max(0.05);
+        let (sin_r, cos_r) = rotation_rad.sin_cos();
+        let xform = |lx: f32, ly: f32| -> Point2D {
+            Point2D::new(cx + lx * cos_r - ly * sin_r, cy + lx * sin_r + ly * cos_r)
+        };
+        let corners = [
+            xform(-hw, -hh), // TL
+            xform(hw, -hh),  // TR
+            xform(hw, hh),   // BR
+            xform(-hw, hh),  // BL
+        ];
+        let edges = [
+            xform(0.0, -hh), // Top
+            xform(hw, 0.0),  // Right
+            xform(0.0, hh),  // Bottom
+            xform(-hw, 0.0), // Left
+        ];
+        let rot_stem_canvas = (28.0 / state.viewport.zoom.max(0.05)).max(16.0);
+        let rot_knob = xform(0.0, -hh - rot_stem_canvas);
+        (corners, edges, rot_knob, Point2D::new(cx, cy))
+    }
+
     fn handle_transform_interaction(
         &mut self,
+        ctx: &egui::Context,
         response: &egui::Response,
-        _center: egui::Pos2,
+        center: egui::Pos2,
         state: &mut StudioState,
     ) {
-        if response.dragged_by(egui::PointerButton::Primary) {
-            let d = response.drag_delta();
-            let z = state.viewport.zoom.max(0.05);
-            if let Some(ref mut tr) = state.transform_tool {
-                tr.dx += d.x / z;
-                tr.dy += d.y / z;
-                state.composite_dirty = true;
+        let Some((dx0, dy0, sx0, sy0, rot0)) = state
+            .transform_tool
+            .as_ref()
+            .map(|tr| (tr.dx, tr.dy, tr.scale_x, tr.scale_y, tr.rotation_rad))
+        else {
+            return;
+        };
+
+        let w = state.doc.width;
+        let h = state.doc.height;
+        let to_s = |p: Point2D| state.viewport.canvas_to_screen(p, center, w, h);
+
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(sp) = response.interact_pointer_pos() {
+                let (corners, edges, rot_knob, _) =
+                    Self::transform_box_points(state, dx0, dy0, sx0, sy0, rot0);
+                let hit_r = 15.0_f32;
+                let candidates: &[(TransformHandle, egui::Pos2)] = &[
+                    (TransformHandle::Rotate, to_s(rot_knob)),
+                    (TransformHandle::CornerTL, to_s(corners[0])),
+                    (TransformHandle::CornerTR, to_s(corners[1])),
+                    (TransformHandle::CornerBR, to_s(corners[2])),
+                    (TransformHandle::CornerBL, to_s(corners[3])),
+                    (TransformHandle::EdgeTop, to_s(edges[0])),
+                    (TransformHandle::EdgeRight, to_s(edges[1])),
+                    (TransformHandle::EdgeBottom, to_s(edges[2])),
+                    (TransformHandle::EdgeLeft, to_s(edges[3])),
+                ];
+                let mut picked = TransformHandle::Move;
+                let mut best_d = hit_r;
+                for &(handle, pos) in candidates {
+                    let d = (pos - sp).length();
+                    if d <= best_d {
+                        best_d = d;
+                        picked = handle;
+                    }
+                }
+                self.transform_drag_handle = Some(picked);
+                self.transform_drag_start_canvas =
+                    Some(state.viewport.screen_to_canvas(sp, center, w, h));
+                self.transform_start_params = Some((dx0, dy0, sx0, sy0, rot0));
             }
+        }
+
+        if response.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(handle), Some(start_c), Some((bdx, bdy, bsx, bsy, brot)), Some(sp)) = (
+                self.transform_drag_handle,
+                self.transform_drag_start_canvas,
+                self.transform_start_params,
+                response.interact_pointer_pos(),
+            ) {
+                let curr_c = state.viewport.screen_to_canvas(sp, center, w, h);
+                let shift = ctx.input(|i| i.modifiers.shift);
+                let cx = w as f32 * 0.5 + bdx;
+                let cy = h as f32 * 0.5 + bdy;
+                let (sin_r, cos_r) = (-brot).sin_cos();
+                let to_local = |p: Point2D| -> (f32, f32) {
+                    let vx = p.x - cx;
+                    let vy = p.y - cy;
+                    (vx * cos_r - vy * sin_r, vx * sin_r + vy * cos_r)
+                };
+
+                if let Some(ref mut tr) = state.transform_tool {
+                    match handle {
+                        TransformHandle::Move => {
+                            tr.dx = bdx + (curr_c.x - start_c.x);
+                            tr.dy = bdy + (curr_c.y - start_c.y);
+                        }
+                        TransformHandle::CornerTL
+                        | TransformHandle::CornerTR
+                        | TransformHandle::CornerBR
+                        | TransformHandle::CornerBL => {
+                            if shift {
+                                // Free non-uniform shrink/expand when holding Shift
+                                let (sx_a, sy_a) = to_local(start_c);
+                                let (sx_b, sy_b) = to_local(curr_c);
+                                if sx_a.abs() > 2.0 {
+                                    tr.scale_x = (bsx * (sx_b.abs() / sx_a.abs())).clamp(0.05, 8.0);
+                                }
+                                if sy_a.abs() > 2.0 {
+                                    tr.scale_y = (bsy * (sy_b.abs() / sy_a.abs())).clamp(0.05, 8.0);
+                                }
+                            } else {
+                                // Proportional uniform shrink/expand by default
+                                let d0 = ((start_c.x - cx).powi(2) + (start_c.y - cy).powi(2))
+                                    .sqrt()
+                                    .max(4.0);
+                                let d1 = ((curr_c.x - cx).powi(2) + (curr_c.y - cy).powi(2))
+                                    .sqrt()
+                                    .max(1.0);
+                                let ratio = d1 / d0;
+                                tr.scale_x = (bsx * ratio).clamp(0.05, 8.0);
+                                tr.scale_y = (bsy * ratio).clamp(0.05, 8.0);
+                            }
+                        }
+                        TransformHandle::EdgeLeft | TransformHandle::EdgeRight => {
+                            let (lx0, _) = to_local(start_c);
+                            let (lx1, _) = to_local(curr_c);
+                            if lx0.abs() > 2.0 {
+                                tr.scale_x = (bsx * (lx1.abs() / lx0.abs())).clamp(0.05, 8.0);
+                            }
+                        }
+                        TransformHandle::EdgeTop | TransformHandle::EdgeBottom => {
+                            let (_, ly0) = to_local(start_c);
+                            let (_, ly1) = to_local(curr_c);
+                            if ly0.abs() > 2.0 {
+                                tr.scale_y = (bsy * (ly1.abs() / ly0.abs())).clamp(0.05, 8.0);
+                            }
+                        }
+                        TransformHandle::Rotate => {
+                            let a0 = (start_c.y - cy).atan2(start_c.x - cx);
+                            let a1 = (curr_c.y - cy).atan2(curr_c.x - cx);
+                            tr.rotation_rad = brot + (a1 - a0);
+                        }
+                    }
+                    state.composite_dirty = true;
+                }
+            }
+        }
+
+        if response.drag_stopped_by(egui::PointerButton::Primary) {
+            self.transform_drag_handle = None;
+            self.transform_drag_start_canvas = None;
+            self.transform_start_params = None;
         }
     }
 
@@ -1135,6 +1307,56 @@ impl CanvasViewport {
             painter.line_segment([s0, s1], egui::Stroke::new(2.0_f32, egui::Color32::WHITE));
             painter.circle_filled(s0, 5.0, egui::Color32::from_rgb(80, 200, 255));
             painter.circle_filled(s1, 5.0, egui::Color32::from_rgb(255, 190, 60));
+        }
+        if let Some(ref tr) = state.transform_tool {
+            let (corners, edges, rot_knob, box_center) = Self::transform_box_points(
+                state,
+                tr.dx,
+                tr.dy,
+                tr.scale_x,
+                tr.scale_y,
+                tr.rotation_rad,
+            );
+            let mut box_s: Vec<egui::Pos2> = corners.iter().copied().map(to_s).collect();
+            box_s.push(box_s[0]);
+            painter.add(egui::Shape::line(
+                box_s,
+                egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(70, 215, 240)),
+            ));
+            // Rotation stem & knob
+            let top_mid_s = to_s(edges[0]);
+            let rot_s = to_s(rot_knob);
+            painter.line_segment(
+                [top_mid_s, rot_s],
+                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(70, 215, 240)),
+            );
+            painter.circle_filled(rot_s, 6.0, egui::Color32::from_rgb(45, 212, 191));
+            painter.circle_stroke(rot_s, 6.0, egui::Stroke::new(1.5_f32, egui::Color32::WHITE));
+            // Center pivot crosshair
+            let c_s = to_s(box_center);
+            painter.circle_stroke(
+                c_s,
+                4.0,
+                egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(255, 220, 100)),
+            );
+            // 4 Corner scale handles (shrink / expand)
+            for &c in &corners {
+                let p = to_s(c);
+                let h_rect = egui::Rect::from_center_size(p, egui::vec2(11.0, 11.0));
+                painter.rect_filled(h_rect, 2.0, egui::Color32::WHITE);
+                painter.rect_stroke(
+                    h_rect,
+                    2.0,
+                    egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(25, 165, 195)),
+                );
+            }
+            // 4 Edge midpoint stretch handles
+            for &e in &edges {
+                let p = to_s(e);
+                let h_rect = egui::Rect::from_center_size(p, egui::vec2(8.0, 8.0));
+                painter.rect_filled(h_rect, 1.5, egui::Color32::from_rgb(70, 215, 240));
+                painter.rect_stroke(h_rect, 1.5, egui::Stroke::new(1.2_f32, egui::Color32::WHITE));
+            }
         }
         if let Some(ref wp) = state.warp_tool {
             let mut quad_s: Vec<egui::Pos2> = wp.quad.iter().copied().map(to_s).collect();

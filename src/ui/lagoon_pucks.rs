@@ -185,21 +185,65 @@ fn show_corner_lagoon(ctx: &egui::Context, state: &mut StudioState) {
         });
 }
 
+fn clamp_puck_pos(ctx: &egui::Context, pos: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
+    let sr = ctx.screen_rect();
+    egui::pos2(
+        pos.x.clamp(sr.left() + 4.0, (sr.right() - size.x - 4.0).max(sr.left() + 4.0)),
+        pos.y.clamp(sr.top() + 28.0, (sr.bottom() - size.y - 4.0).max(sr.top() + 28.0)),
+    )
+}
+
 fn show_brush_puck(ctx: &egui::Context, state: &mut StudioState) {
-    let puck_size = egui::vec2(64.0, 64.0);
+    let total_size = egui::vec2(64.0, 82.0);
+    state.brush_puck_pos = clamp_puck_pos(ctx, state.brush_puck_pos, total_size);
     egui::Area::new(egui::Id::new("sketchforge_brush_puck"))
         .fixed_pos(state.brush_puck_pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+            // Left-click-and-drag Move grip bar above the puck
+            let (grip_rect, grip_resp) =
+                ui.allocate_exact_size(egui::vec2(64.0, 16.0), egui::Sense::click_and_drag());
+            if grip_resp.dragged_by(egui::PointerButton::Primary)
+                || grip_resp.dragged_by(egui::PointerButton::Secondary)
+                || grip_resp.dragged_by(egui::PointerButton::Middle)
+            {
+                state.brush_puck_pos =
+                    clamp_puck_pos(ctx, state.brush_puck_pos + grip_resp.drag_delta(), total_size);
+            }
+            let gp = ui.painter();
+            gp.rect_filled(
+                grip_rect,
+                6.0,
+                if grip_resp.hovered() || grip_resp.dragged() {
+                    egui::Color32::from_rgba_unmultiplied(45, 130, 165, 230)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(32, 38, 48, 215)
+                },
+            );
+            gp.text(
+                grip_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "⠿ MOVE",
+                egui::FontId::proportional(9.0),
+                egui::Color32::from_gray(225),
+            );
+            grip_resp.on_hover_text("Click & drag to move Brush Puck anywhere");
+
             let (rect, response) =
-                ui.allocate_exact_size(puck_size, egui::Sense::click_and_drag());
+                ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::click_and_drag());
             let painter = ui.painter();
             let c = rect.center();
             let r = 28.0_f32;
 
-            // Right-drag repositions the puck; Left-drag scrubs radius (horiz) & opacity (vert); Click toggles Last Brush
-            if response.dragged_by(egui::PointerButton::Secondary) {
-                state.brush_puck_pos += response.drag_delta();
+            // Right/Middle/Alt-drag repositions the puck; Left-drag scrubs radius (horiz) & opacity (vert); Click toggles Last Brush
+            let alt_down = ctx.input(|i| i.modifiers.alt);
+            if response.dragged_by(egui::PointerButton::Secondary)
+                || response.dragged_by(egui::PointerButton::Middle)
+                || (alt_down && response.dragged_by(egui::PointerButton::Primary))
+            {
+                state.brush_puck_pos =
+                    clamp_puck_pos(ctx, state.brush_puck_pos + response.drag_delta(), total_size);
             } else if response.dragged_by(egui::PointerButton::Primary) {
                 let d = response.drag_delta();
                 if let Some(b) = state.active_brush_mut() {
@@ -240,26 +284,62 @@ fn show_brush_puck(ctx: &egui::Context, state: &mut StudioState) {
             );
 
             response.on_hover_text(
-                "Brush Puck:\n• Left-drag Horiz: Size\n• Left-drag Vert: Opacity\n• Click: Toggle Last Brush\n• Right-drag: Move Puck",
+                "Brush Puck:\n• Drag top '⠿ MOVE' bar (or Alt/Right-drag): Move Puck\n• Left-drag Horiz: Size\n• Left-drag Vert: Opacity\n• Click: Toggle Last Brush",
             );
         });
 }
 
 fn show_color_puck(ctx: &egui::Context, state: &mut StudioState) {
-    let puck_size = egui::vec2(64.0, 64.0);
+    let total_size = egui::vec2(64.0, 82.0);
+    state.color_puck_pos = clamp_puck_pos(ctx, state.color_puck_pos, total_size);
     egui::Area::new(egui::Id::new("sketchforge_color_puck"))
         .fixed_pos(state.color_puck_pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
+            // Left-click-and-drag Move grip bar above the puck
+            let (grip_rect, grip_resp) =
+                ui.allocate_exact_size(egui::vec2(64.0, 16.0), egui::Sense::click_and_drag());
+            if grip_resp.dragged_by(egui::PointerButton::Primary)
+                || grip_resp.dragged_by(egui::PointerButton::Secondary)
+                || grip_resp.dragged_by(egui::PointerButton::Middle)
+            {
+                state.color_puck_pos =
+                    clamp_puck_pos(ctx, state.color_puck_pos + grip_resp.drag_delta(), total_size);
+            }
+            let gp = ui.painter();
+            gp.rect_filled(
+                grip_rect,
+                6.0,
+                if grip_resp.hovered() || grip_resp.dragged() {
+                    egui::Color32::from_rgba_unmultiplied(45, 130, 165, 230)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(32, 38, 48, 215)
+                },
+            );
+            gp.text(
+                grip_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "⠿ MOVE",
+                egui::FontId::proportional(9.0),
+                egui::Color32::from_gray(225),
+            );
+            grip_resp.on_hover_text("Click & drag to move Color Puck anywhere");
+
             let (rect, response) =
-                ui.allocate_exact_size(puck_size, egui::Sense::click_and_drag());
+                ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::click_and_drag());
             let painter = ui.painter();
             let c = rect.center();
             let r = 28.0_f32;
 
-            // Right-drag repositions the puck; Left-drag scrubs saturation (horiz) & lightness (vert); Click toggles Transparent Color
-            if response.dragged_by(egui::PointerButton::Secondary) {
-                state.color_puck_pos += response.drag_delta();
+            // Right/Middle/Alt-drag repositions the puck; Left-drag scrubs saturation (horiz) & lightness (vert); Click toggles Transparent Color
+            let alt_down = ctx.input(|i| i.modifiers.alt);
+            if response.dragged_by(egui::PointerButton::Secondary)
+                || response.dragged_by(egui::PointerButton::Middle)
+                || (alt_down && response.dragged_by(egui::PointerButton::Primary))
+            {
+                state.color_puck_pos =
+                    clamp_puck_pos(ctx, state.color_puck_pos + response.drag_delta(), total_size);
             } else if response.dragged_by(egui::PointerButton::Primary) {
                 let d = response.drag_delta();
                 let (h, s, l) =
@@ -307,7 +387,7 @@ fn show_color_puck(ctx: &egui::Context, state: &mut StudioState) {
             }
 
             response.on_hover_text(
-                "Color Puck:\n• Left-drag Horiz: Saturation\n• Left-drag Vert: Lightness\n• Click: Toggle Transparent Color\n• Right-drag: Move Puck",
+                "Color Puck:\n• Drag top '⠿ MOVE' bar (or Alt/Right-drag): Move Puck\n• Left-drag Horiz: Saturation\n• Left-drag Vert: Lightness\n• Click: Toggle Transparent Color",
             );
         });
 }

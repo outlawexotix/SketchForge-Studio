@@ -344,8 +344,40 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
 
                     if let Some(ref mut tr) = state.transform_tool {
                         ui.label("Free Transform:");
-                        ui.add(egui::DragValue::new(&mut tr.scale_x).speed(0.02).prefix("SX: "));
-                        ui.add(egui::DragValue::new(&mut tr.scale_y).speed(0.02).prefix("SY: "));
+                        if ui.small_button("-10%").on_hover_text("Shrink layer 10%").clicked() {
+                            tr.scale_x = (tr.scale_x * 0.9).clamp(0.05, 8.0);
+                            tr.scale_y = (tr.scale_y * 0.9).clamp(0.05, 8.0);
+                        }
+                        let mut uniform_pct = ((tr.scale_x + tr.scale_y) * 50.0).clamp(5.0, 400.0);
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut uniform_pct, 5.0..=400.0)
+                                    .suffix("%")
+                                    .fixed_decimals(0),
+                            )
+                            .on_hover_text("Uniform Shrink / Expand")
+                            .changed()
+                        {
+                            let s = (uniform_pct / 100.0).clamp(0.05, 8.0);
+                            tr.scale_x = s;
+                            tr.scale_y = s;
+                        }
+                        if ui.small_button("+10%").on_hover_text("Expand layer 10%").clicked() {
+                            tr.scale_x = (tr.scale_x * 1.1).clamp(0.05, 8.0);
+                            tr.scale_y = (tr.scale_y * 1.1).clamp(0.05, 8.0);
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut tr.scale_x)
+                                .range(0.05..=8.0)
+                                .speed(0.02)
+                                .prefix("SX: "),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut tr.scale_y)
+                                .range(0.05..=8.0)
+                                .speed(0.02)
+                                .prefix("SY: "),
+                        );
                         let mut deg = tr.rotation_rad.to_degrees();
                         if ui
                             .add(egui::DragValue::new(&mut deg).speed(1.0).suffix("°"))
@@ -355,6 +387,15 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
                         }
                         ui.checkbox(&mut tr.flip_x, "Flip X");
                         ui.checkbox(&mut tr.flip_y, "Flip Y");
+                        if ui.small_button("Reset").clicked() {
+                            tr.dx = 0.0;
+                            tr.dy = 0.0;
+                            tr.scale_x = 1.0;
+                            tr.scale_y = 1.0;
+                            tr.rotation_rad = 0.0;
+                            tr.flip_x = false;
+                            tr.flip_y = false;
+                        }
                         state.composite_dirty = true;
                         if ui.button("Switch to Warp").clicked() {
                             state.begin_warp_session();
