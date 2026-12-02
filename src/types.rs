@@ -865,6 +865,12 @@ pub struct SelectionMask {
     pub data: Vec<u8>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSelection {
+    pub name: String,
+    pub mask: SelectionMask,
+}
+
 impl SelectionMask {
     pub fn new(width: u32, height: u32) -> Self {
         let len = (width as usize).saturating_mul(height as usize);
@@ -945,11 +951,43 @@ pub enum ColorHarmonyMode {
     Monochromatic,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PaletteRole {
+    #[default]
+    Unassigned,
+    Base,
+    Shadow,
+    Highlight,
+    Accent,
+}
+
+impl PaletteRole {
+    pub const ALL: [Self; 5] = [
+        Self::Unassigned,
+        Self::Base,
+        Self::Shadow,
+        Self::Highlight,
+        Self::Accent,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Unassigned => "Unassigned",
+            Self::Base => "Base",
+            Self::Shadow => "Shadow",
+            Self::Highlight => "Highlight",
+            Self::Accent => "Accent",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorPalette {
     pub id: String,
     pub name: String,
     pub swatches: Vec<ColorRgba>,
+    #[serde(default)]
+    pub roles: Vec<PaletteRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1001,7 +1039,21 @@ pub struct FlipBookState {
     pub onion_next_frames: u32,
     pub onion_opacity: f32,
     pub loop_playback: bool,
+    #[serde(default)]
+    pub ping_pong_playback: bool,
+    #[serde(default)]
+    pub playback_reverse: bool,
+    #[serde(default = "default_track_visibility")]
+    pub background_track_visible: bool,
+    #[serde(default = "default_track_visibility")]
+    pub midground_track_visible: bool,
+    #[serde(default = "default_track_visibility")]
+    pub foreground_track_visible: bool,
     pub playing: bool,
+}
+
+fn default_track_visibility() -> bool {
+    true
 }
 
 impl Default for FlipBookState {
@@ -1017,6 +1069,11 @@ impl Default for FlipBookState {
             onion_next_frames: 1,
             onion_opacity: 0.35,
             loop_playback: true,
+            ping_pong_playback: false,
+            playback_reverse: false,
+            background_track_visible: true,
+            midground_track_visible: true,
+            foreground_track_visible: true,
             playing: false,
         }
     }
@@ -1132,6 +1189,8 @@ pub struct DocumentState {
     pub background_visible: bool,
     pub layers: Vec<LayerNode>,
     pub active_layer_id: Option<String>,
+    #[serde(default)]
+    pub saved_selections: Vec<SavedSelection>,
     pub symmetry: SymmetryConfig,
     pub guides: GuideConfig,
     pub draw_style: DrawStyle,
@@ -1154,6 +1213,7 @@ impl Default for DocumentState {
             background_visible: true,
             layers: Vec::new(),
             active_layer_id: None,
+            saved_selections: Vec::new(),
             symmetry: SymmetryConfig::default(),
             guides: GuideConfig::default(),
             draw_style: DrawStyle::Freehand,

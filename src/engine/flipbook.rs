@@ -155,21 +155,32 @@ fn tint_buffer(src: &PixelBuffer, tint: ColorRgba) -> PixelBuffer {
     out
 }
 
-fn composite_frame_tracks(frame: &FlipBookFrame, w: u32, h: u32) -> PixelBuffer {
+fn composite_frame_tracks(
+    fb: &FlipBookState,
+    frame: &FlipBookFrame,
+    w: u32,
+    h: u32,
+) -> PixelBuffer {
     let mut dst = PixelBuffer::new(w, h);
     let opts = CompositeOptions {
         mode: BlendMode::Normal,
         opacity: 1.0,
         ..Default::default()
     };
-    if let Some(bg) = &frame.background {
-        composite_buffer_over(&mut dst, bg, &opts);
+    if fb.background_track_visible {
+        if let Some(bg) = &frame.background {
+            composite_buffer_over(&mut dst, bg, &opts);
+        }
     }
-    if let Some(mg) = &frame.midground {
-        composite_buffer_over(&mut dst, mg, &opts);
+    if fb.midground_track_visible {
+        if let Some(mg) = &frame.midground {
+            composite_buffer_over(&mut dst, mg, &opts);
+        }
     }
-    if let Some(fg) = &frame.foreground {
-        composite_buffer_over(&mut dst, fg, &opts);
+    if fb.foreground_track_visible {
+        if let Some(fg) = &frame.foreground {
+            composite_buffer_over(&mut dst, fg, &opts);
+        }
     }
     dst
 }
@@ -228,7 +239,7 @@ fn composite_frame(
         for dist in (1..=prev_count).rev() {
             if frame_index >= dist {
                 let p_idx = frame_index - dist;
-                let ghost = composite_frame_tracks(&fb.frames[p_idx], w, h);
+                let ghost = composite_frame_tracks(fb, &fb.frames[p_idx], w, h);
                 let tinted = tint_buffer(&ghost, prev_tint);
                 let falloff = base_op / (dist as f32);
                 composite_buffer_over(
@@ -248,7 +259,7 @@ fn composite_frame(
         for dist in (1..=next_count).rev() {
             let n_idx = frame_index + dist;
             if n_idx < fb.frames.len() {
-                let ghost = composite_frame_tracks(&fb.frames[n_idx], w, h);
+                let ghost = composite_frame_tracks(fb, &fb.frames[n_idx], w, h);
                 let tinted = tint_buffer(&ghost, next_tint);
                 let falloff = base_op / (dist as f32);
                 composite_buffer_over(
@@ -264,7 +275,7 @@ fn composite_frame(
         }
     }
 
-    let current = composite_frame_tracks(&fb.frames[frame_index], w, h);
+    let current = composite_frame_tracks(fb, &fb.frames[frame_index], w, h);
     composite_buffer_over(
         &mut out,
         &current,

@@ -1217,6 +1217,7 @@ impl McpServer {
                     "description": p.description,
                     "kind": format!("{:?}", p.kind),
                     "enabled": p.enabled,
+                    "capabilities": self.plugins.capability_summary(&p.id).unwrap_or_default(),
                     "action_count": p.actions.len(),
                 })
             })

@@ -36,8 +36,8 @@ use crate::types::{
     ActionMacro, ActionMacroEvent, BlendMode, BrushBaseType, BrushPreset, ColorPalette, ColorRgba,
     DocumentState, DrawStyle, FlipBookState, FlipBookTrack, FxLayerData, GradientPreset,
     GradientStop, GuideConfig, ImageAdjustParams, LayerKind, LayerNode, PixelBuffer, Point2D,
-    ResampleFilter, SelectionMask, SelectionMode, SymmetryConfig, TextLayerData, ToolId,
-    UserPreferences,
+    ResampleFilter, SavedSelection, SelectionMask, SelectionMode, SymmetryConfig, TextLayerData,
+    ToolId, UserPreferences,
 };
 
 pub const MAX_UNDO_STACK: usize = 40;
@@ -509,6 +509,7 @@ impl StudioState {
             background_visible: true,
             layers: vec![layer1],
             active_layer_id: Some("layer-1".to_string()),
+            saved_selections: Vec::new(),
             symmetry: SymmetryConfig::default(),
             guides: create_default_guide_config(w, h),
             draw_style: DrawStyle::Freehand,
@@ -1272,6 +1273,48 @@ impl StudioState {
         false
     }
 
+    pub fn save_current_selection(&mut self) {
+        let Some(mask) = self.selection_mask.clone() else {
+            self.show_toast("Select an area before saving a selection");
+            return;
+        };
+        if mask.width != self.doc.width || mask.height != self.doc.height {
+            self.show_toast("Selection size does not match the current canvas");
+            return;
+        }
+        let name = format!("Selection {}", self.doc.saved_selections.len() + 1);
+        self.doc.saved_selections.push(SavedSelection { name: name.clone(), mask });
+        self.doc.dirty = true;
+        self.show_toast(format!("Saved {name} to this project"));
+    }
+
+    pub fn restore_saved_selection(&mut self, index: usize) -> bool {
+        let Some(saved) = self.doc.saved_selections.get(index) else {
+            return false;
+        };
+        if saved.mask.width != self.doc.width
+            || saved.mask.height != self.doc.height
+            || saved.mask.data.len() != (saved.mask.width as usize).saturating_mul(saved.mask.height as usize)
+        {
+            self.show_toast("Saved selection dimensions no longer match this canvas");
+            return false;
+        }
+        self.selection_mask = Some(saved.mask.clone());
+        self.composite_dirty = true;
+        self.show_toast(format!("Loaded {}", saved.name));
+        true
+    }
+
+    pub fn delete_saved_selection(&mut self, index: usize) -> bool {
+        if index >= self.doc.saved_selections.len() {
+            return false;
+        }
+        let deleted = self.doc.saved_selections.remove(index);
+        self.doc.dirty = true;
+        self.show_toast(format!("Deleted {}", deleted.name));
+        true
+    }
+
     pub fn rotate_document_90(&mut self, clockwise: bool) {
         self.push_undo();
         let old_w = self.doc.width;
@@ -1563,9 +1606,25 @@ impl StudioState {
                 break;
             }
             self.last_frame_time += frame_dur;
-            let next = self.flipbook.current_frame + 1;
-            if next < self.flipbook.frames.len() {
-                self.flipbook.current_frame = next;
+            let last = self.flipbook.frames.len() - 1;
+            if self.flipbook.playback_reverse {
+                if self.flipbook.current_frame > 0 {
+                    self.flipbook.current_frame -= 1;
+                } else if self.flipbook.ping_pong_playback && last > 0 {
+                    self.flipbook.playback_reverse = false;
+                    self.flipbook.current_frame = 1;
+                } else if self.flipbook.loop_playback {
+                    self.flipbook.current_frame = last;
+                } else {
+                    self.is_playing_flipbook = false;
+                    changed = true;
+                    break;
+                }
+            } else if self.flipbook.current_frame < last {
+                self.flipbook.current_frame += 1;
+            } else if self.flipbook.ping_pong_playback && last > 0 {
+                self.flipbook.playback_reverse = true;
+                self.flipbook.current_frame = last - 1;
             } else if self.flipbook.loop_playback {
                 self.flipbook.current_frame = 0;
             } else {

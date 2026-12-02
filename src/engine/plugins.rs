@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -161,6 +162,7 @@ impl PluginManifest {
 #[derive(Debug, Clone, Default)]
 pub struct PluginRegistry {
     pub plugins: Vec<PluginManifest>,
+    approved_external_processes: HashSet<String>,
 }
 
 impl PluginRegistry {
@@ -172,6 +174,7 @@ impl PluginRegistry {
                 builtin_neon_outline_glow_plugin(),
                 builtin_vintage_vignette_plugin(),
             ],
+            approved_external_processes: HashSet::new(),
         }
     }
 
@@ -280,9 +283,127 @@ impl PluginRegistry {
         }
     }
 
+    /// External commands are approved in the Plugin Manager for this session only.
+    pub fn set_external_process_approved(&mut self, id: &str, approved: bool) -> bool {
+        let Some(plugin) = self.get(id) else {
+            return false;
+        };
+        let has_external = plugin
+            .actions
+            .iter()
+            .any(|action| matches!(action, PluginAction::ExternalProcess { .. }));
+        if !has_external {
+            return false;
+        }
+        if approved {
+            self.approved_external_processes.insert(id.to_string());
+        } else {
+            self.approved_external_processes.remove(id);
+        }
+        true
+    }
+
+    pub fn external_process_approved(&self, id: &str) -> bool {
+        self.approved_external_processes.contains(id)
+    }
+
+    pub fn has_external_process(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|plugin| {
+            plugin
+                .actions
+                .iter()
+                .any(|action| matches!(action, PluginAction::ExternalProcess { .. }))
+        })
+    }
+
+    /// Describe the document and host capabilities a plugin may use before execution.
+    pub fn capability_summary(&self, id: &str) -> Option<Vec<String>> {
+        let plugin = self.get(id)?;
+        let mut capabilities = Vec::new();
+        if plugin
+            .actions
+            .iter()
+            .any(|action| matches!(action, PluginAction::ExternalProcess { .. }))
+        {
+            capabilities.push(
+                "Read: receives a PNG of the merged canvas, canvas dimensions, and active layer name."
+                    .to_string(),
+            );
+            capabilities.push(
+                "Write: may replace active raster pixels with a returned PNG. The command also runs as this user without an operating-system sandbox and can access files or network available to the app."
+                    .to_string(),
+            );
+            for action in &plugin.actions {
+                if let PluginAction::ExternalProcess { command, args, .. } = action {
+                    capabilities.push(format!(
+                        "Command: {} {}",
+                        command,
+                        args.join(" ")
+                    ));
+                }
+            }
+        } else {
+            if plugin.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PluginAction::ApplyConvolution { .. } | PluginAction::ApplyColorMatrix { .. }
+                )
+            }) {
+                capabilities.push("Read: active raster layer pixels and canvas dimensions.".to_string());
+                capabilities.push("Write: active raster layer pixels.".to_string());
+            }
+            if plugin.actions.iter().any(|action| {
+                matches!(
+                    action,
+                    PluginAction::AddFxLayer { .. }
+                        | PluginAction::GenerateComicGrid { .. }
+                        | PluginAction::GenerateVignette { .. }
+                        | PluginAction::GenerateStarburst { .. }
+                )
+            }) {
+                capabilities.push("Read: canvas dimensions and existing composited artwork for live effects.".to_string());
+                capabilities.push("Write: adds generated raster or live effect layers to the document.".to_string());
+            }
+            if !plugin.brushes.is_empty() || !plugin.palettes.is_empty() {
+                capabilities.push(format!(
+                    "Provides {} brush preset(s) and {} palette(s); execution does not install them automatically.",
+                    plugin.brushes.len(),
+                    plugin.palettes.len()
+                ));
+            }
+            if capabilities.is_empty() {
+                capabilities.push("No document read or write actions are declared.".to_string());
+            }
+        }
+        Some(capabilities)
+    }
+
     /// Execute an enabled plugin on `doc`, applying its actions to the active raster layer
     /// or appending non-destructive FX / generated layers.
     pub fn execute_plugin(
+        &self,
+        id: &str,
+        doc: &mut DocumentState,
+        frame_index: usize,
+    ) -> Result<String, String> {
+        let (staged, summary) = self.execute_plugin_preview(id, doc, frame_index)?;
+        *doc = staged;
+        Ok(summary)
+    }
+
+    /// Run against a clone so callers can inspect and accept or discard output atomically.
+    pub fn execute_plugin_preview(
+        &self,
+        id: &str,
+        doc: &DocumentState,
+        frame_index: usize,
+    ) -> Result<(DocumentState, String), String> {
+        let mut staged = doc.clone();
+        let summary = self.execute_plugin_in_place(id, &mut staged, frame_index)?;
+        Ok((staged, summary))
+    }
+
+    fn execute_plugin_in_place(
         &self,
         id: &str,
         doc: &mut DocumentState,
@@ -293,6 +414,17 @@ impl PluginRegistry {
             .ok_or_else(|| format!("Plugin '{id}' not found"))?;
         if !plugin.enabled {
             return Err(format!("Plugin '{}' is disabled", plugin.name));
+        }
+        if plugin
+            .actions
+            .iter()
+            .any(|action| matches!(action, PluginAction::ExternalProcess { .. }))
+            && !self.external_process_approved(id)
+        {
+            return Err(format!(
+                "Plugin '{}' requires explicit external-process approval in Plugin Manager",
+                plugin.name
+            ));
         }
         plugin.validate()?;
 

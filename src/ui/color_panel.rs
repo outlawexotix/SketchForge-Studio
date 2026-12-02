@@ -7,7 +7,7 @@ use crate::engine::color_engine::{
     serialize_color_palette,
 };
 use crate::state::StudioState;
-use crate::types::{ColorHarmonyMode, ColorPalette, ColorRgba, GradientStop, ToolId};
+use crate::types::{ColorHarmonyMode, ColorPalette, ColorRgba, PaletteRole, GradientStop, ToolId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorEditorTab {
@@ -456,6 +456,7 @@ fn show_harmonies_tab(
         state.custom_palettes.push(ColorPalette {
             id: format!("harmony-{idx}"),
             name: format!("{:?} #{idx}", ui_state.harmony_mode),
+            roles: vec![PaletteRole::Unassigned; swatches.len()],
             swatches,
         });
         state.panels.custom_colors = true;
@@ -630,6 +631,7 @@ fn show_reference_tab(
                 state.custom_palettes.push(ColorPalette {
                     id: format!("ref-extracted-{idx}"),
                     name: format!("Reference Palette #{idx}"),
+                    roles: vec![PaletteRole::Unassigned; state.extracted_colors.len()],
                     swatches: state.extracted_colors.clone(),
                 });
                 state.panels.custom_colors = true;
@@ -679,14 +681,37 @@ fn show_custom_palettes_window(
             });
 
             let mut picked = None;
+            let mut role_change = None;
+            let palette = &mut state.custom_palettes[ui_state.selected_palette_idx];
+            palette
+                .roles
+                .resize(palette.swatches.len(), PaletteRole::Unassigned);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                for &c in &state.custom_palettes[ui_state.selected_palette_idx].swatches {
-                    if color_swatch_button(ui, c, 24.0).clicked() {
-                        picked = Some(c);
+                for (index, &color) in palette.swatches.iter().enumerate() {
+                    let role = palette.roles[index];
+                    let response = color_swatch_button(ui, color, 24.0)
+                        .on_hover_text(format!("{} · right-click to assign a role", role.display_name()));
+                    if response.clicked() {
+                        picked = Some(color);
                     }
+                    response.context_menu(|ui| {
+                        ui.label("Palette role");
+                        for candidate in PaletteRole::ALL {
+                            if ui
+                                .selectable_label(candidate == role, candidate.display_name())
+                                .clicked()
+                            {
+                                role_change = Some((index, candidate));
+                                ui.close_menu();
+                            }
+                        }
+                    });
                 }
             });
+            if let Some((index, role)) = role_change {
+                palette.roles[index] = role;
+            }
             if let Some(c) = picked {
                 state.set_active_color(c);
             }
@@ -751,6 +776,7 @@ fn show_custom_palettes_window(
                         id: format!("custom-palette-{idx}"),
                         name,
                         swatches: vec![state.active_color],
+                        roles: vec![PaletteRole::Unassigned],
                     });
                     ui_state.selected_palette_idx = state.custom_palettes.len() - 1;
                 }

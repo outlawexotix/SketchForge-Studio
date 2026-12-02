@@ -69,6 +69,17 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 }
 
                 ui.checkbox(&mut state.flipbook.loop_playback, "Loop");
+                if ui
+                    .checkbox(&mut state.flipbook.ping_pong_playback, "Ping Pong")
+                    .on_hover_text("Play forward then backward continuously")
+                    .changed()
+                {
+                    if state.flipbook.ping_pong_playback {
+                        state.flipbook.loop_playback = true;
+                    } else {
+                        state.flipbook.playback_reverse = false;
+                    }
+                }
 
                 ui.add(
                     egui::DragValue::new(&mut state.flipbook.fps)
@@ -91,6 +102,24 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                     {
                         state.flipbook.active_track = tr;
                     }
+                }
+
+                ui.separator();
+                let mut track_visibility_changed = false;
+                track_visibility_changed |= ui
+                    .checkbox(&mut state.flipbook.background_track_visible, "B")
+                    .on_hover_text("Show or hide the Background animation track")
+                    .changed();
+                track_visibility_changed |= ui
+                    .checkbox(&mut state.flipbook.midground_track_visible, "M")
+                    .on_hover_text("Show or hide the Midground animation track")
+                    .changed();
+                track_visibility_changed |= ui
+                    .checkbox(&mut state.flipbook.foreground_track_visible, "F")
+                    .on_hover_text("Show or hide the Foreground animation track")
+                    .changed();
+                if track_visibility_changed {
+                    state.composite_dirty = true;
                 }
 
                 ui.separator();

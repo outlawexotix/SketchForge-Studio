@@ -169,6 +169,44 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         }
                         ui.close_menu();
                     }
+                    if ui
+                        .add_enabled(state.selection_mask.is_some(), egui::Button::new("Save Selection to Project"))
+                        .clicked()
+                    {
+                        state.save_current_selection();
+                        ui.close_menu();
+                    }
+                    if !state.doc.saved_selections.is_empty() {
+                        ui.menu_button("Saved Selections", |ui| {
+                            let entries: Vec<(usize, String)> = state
+                                .doc
+                                .saved_selections
+                                .iter()
+                                .enumerate()
+                                .map(|(index, saved)| (index, saved.name.clone()))
+                                .collect();
+                            let mut load = None;
+                            let mut remove = None;
+                            for (index, name) in entries {
+                                ui.horizontal(|ui| {
+                                    if ui.button(&name).clicked() {
+                                        load = Some(index);
+                                    }
+                                    if ui.small_button("×").on_hover_text("Delete saved selection").clicked() {
+                                        remove = Some(index);
+                                    }
+                                });
+                            }
+                            if let Some(index) = load {
+                                state.restore_saved_selection(index);
+                                ui.close_menu();
+                            }
+                            if let Some(index) = remove {
+                                state.delete_saved_selection(index);
+                                ui.close_menu();
+                            }
+                        });
+                    }
                     ui.separator();
                     if ui.button("Free Transform  (Ctrl+T)").clicked() {
                         state.begin_transform_session();

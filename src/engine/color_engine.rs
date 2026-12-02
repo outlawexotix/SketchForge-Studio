@@ -1,4 +1,4 @@
-use crate::types::{ColorHarmonyMode, ColorPalette, ColorRgba, PixelBuffer};
+use crate::types::{ColorHarmonyMode, ColorPalette, ColorRgba, PaletteRole, PixelBuffer};
 
 #[inline]
 fn to_u8(v: f32) -> u8 {
@@ -355,6 +355,7 @@ pub fn builtin_color_palettes() -> Vec<ColorPalette> {
         ColorPalette {
             id: "palette-skin-tones".to_string(),
             name: "Skin Tones".to_string(),
+            roles: vec![PaletteRole::Unassigned; 8],
             swatches: vec![
                 hex_to_rgb("#FCE7D6"),
                 hex_to_rgb("#F4D0B5"),
@@ -369,6 +370,7 @@ pub fn builtin_color_palettes() -> Vec<ColorPalette> {
         ColorPalette {
             id: "palette-landscapes".to_string(),
             name: "Landscapes".to_string(),
+            roles: vec![PaletteRole::Unassigned; 8],
             swatches: vec![
                 hex_to_rgb("#87CEEB"),
                 hex_to_rgb("#3B7EA1"),
@@ -383,6 +385,7 @@ pub fn builtin_color_palettes() -> Vec<ColorPalette> {
         ColorPalette {
             id: "palette-holi".to_string(),
             name: "Holi".to_string(),
+            roles: vec![PaletteRole::Unassigned; 8],
             swatches: vec![
                 hex_to_rgb("#FF2A85"),
                 hex_to_rgb("#FF7A00"),
@@ -397,6 +400,7 @@ pub fn builtin_color_palettes() -> Vec<ColorPalette> {
         ColorPalette {
             id: "palette-planet-inspired".to_string(),
             name: "Planet Inspired".to_string(),
+            roles: vec![PaletteRole::Unassigned; 8],
             swatches: vec![
                 hex_to_rgb("#0B1026"),
                 hex_to_rgb("#1B2A4A"),

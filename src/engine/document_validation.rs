@@ -40,6 +40,18 @@ pub fn validate_document(doc: &DocumentState, flipbook: Option<&FlipBookState>) 
             ));
         }
     }
+    let expected_selection_len = (doc.width as usize).saturating_mul(doc.height as usize);
+    for saved in &doc.saved_selections {
+        if saved.mask.width != doc.width
+            || saved.mask.height != doc.height
+            || saved.mask.data.len() != expected_selection_len
+        {
+            issues.push(format!(
+                "Saved selection '{}' has invalid canvas dimensions",
+                saved.name
+            ));
+        }
+    }
 
     if let Some(flipbook) = flipbook.or(doc.flipbook.as_ref()) {
         if flipbook.enabled && flipbook.frames.is_empty() {
