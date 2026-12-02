@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::engine::blend_modes::{composite_buffer_over, CompositeOptions};
 use crate::engine::brush_presets::{
@@ -10,23 +10,21 @@ use crate::engine::color_engine::{builtin_color_palettes, extract_palette_from_b
 use crate::engine::compositor::{
     composite_document, flatten_layers, merge_layer_down, rasterize_fx_layer,
 };
+use crate::engine::document_validation::validate_document as validate_document_structure;
 use crate::engine::file_io::{
-    decode_image_bytes, decode_psd, deserialize_flipbook_skba, deserialize_project_sfb,
-    encode_animated_gif89a, encode_bmp, encode_jpeg, encode_png, encode_psd_layered,
-    encode_tiff_rgba, parse_action_macro, serialize_action_macro, serialize_flipbook_skba,
-    serialize_project_sfb,
+    decode_image_bytes, decode_psd, deserialize_flipbook_skba, deserialize_project_sfb, encode_bmp,
+    encode_flipbook_gif89a, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
+    parse_action_macro, serialize_action_macro, serialize_flipbook_skba, serialize_project_sfb,
 };
-use crate::engine::fill_engine::{
-    apply_gradient_fill, apply_solid_fill, default_gradient_presets,
-};
+use crate::engine::fill_engine::{apply_gradient_fill, apply_solid_fill, default_gradient_presets};
 use crate::engine::flipbook::{
     add_flipbook_frame, composite_flipbook_frame, create_flipbook, delete_flipbook_frame,
-    duplicate_flipbook_frame, reorder_flipbook_frame,
+    duplicate_flipbook_frame, frame_duration, reorder_flipbook_frame,
 };
 use crate::engine::guides::create_default_guide_config;
 use crate::engine::image_adjustments::apply_image_adjustments;
 use crate::engine::persistence::{
-    clear_autosave_snapshot, ensure_sfb_filename, export_preferences_backup,
+    clear_autosave_snapshot, default_autosave_dir, ensure_sfb_filename, export_preferences_backup,
     import_preferences_backup, load_autosave_snapshot, save_autosave_snapshot,
 };
 use crate::engine::plugins::PluginRegistry;
@@ -43,6 +41,38 @@ use crate::types::{
 };
 
 pub const MAX_UNDO_STACK: usize = 40;
+
+fn map_layer_tree_buffers<F>(layers: &mut [LayerNode], map: &F)
+where
+    F: Fn(&PixelBuffer) -> PixelBuffer,
+{
+    for layer in layers {
+        if let Some(buffer) = layer.buffer.as_ref() {
+            layer.buffer = Some(map(buffer));
+        }
+        if let Some(mask) = layer.mask.as_ref() {
+            layer.mask = Some(map(mask));
+        }
+        map_layer_tree_buffers(&mut layer.children, map);
+    }
+}
+
+fn map_flipbook_buffers<F>(flipbook: &mut FlipBookState, map: &F)
+where
+    F: Fn(&PixelBuffer) -> PixelBuffer,
+{
+    for frame in &mut flipbook.frames {
+        for buffer in [
+            &mut frame.background,
+            &mut frame.midground,
+            &mut frame.foreground,
+        ] {
+            if let Some(source) = buffer.as_ref() {
+                *buffer = Some(map(source));
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveDialog {
@@ -321,7 +351,14 @@ impl StudioState {
         let width = 1280;
         let height = 720;
         let doc = Self::make_blank_document("Untitled", width, height, ColorRgba::WHITE);
-        let composite = composite_document(&doc.layers, width, height, doc.background_color, doc.background_visible, 0);
+        let composite = composite_document(
+            &doc.layers,
+            width,
+            height,
+            doc.background_color,
+            doc.background_visible,
+            0,
+        );
 
         let brushes = factory_brushes();
         let active_brush_id = brushes
@@ -357,7 +394,9 @@ impl StudioState {
         };
 
         let guides = create_default_guide_config(width, height);
-        let flipbook = create_flipbook(width, height, 24, 1);
+        // New documents begin in ordinary layer painting mode. A timeline is created only
+        // when the user explicitly enables animation.
+        let flipbook = FlipBookState::default();
 
         Self {
             doc,
@@ -623,13 +662,14 @@ impl StudioState {
 
     pub fn copy(&mut self) {
         let buf = if self.flipbook.enabled {
-            self.flipbook.frames.get(self.flipbook.current_frame).and_then(|f| {
-                match self.flipbook.active_track {
+            self.flipbook
+                .frames
+                .get(self.flipbook.current_frame)
+                .and_then(|f| match self.flipbook.active_track {
                     FlipBookTrack::Background => f.background.clone(),
                     FlipBookTrack::Midground => f.midground.clone(),
                     FlipBookTrack::Foreground => f.foreground.clone(),
-                }
-            })
+                })
         } else {
             self.active_layer_index()
                 .and_then(|i| self.doc.layers.get(i))
@@ -790,7 +830,8 @@ impl StudioState {
             .pick_file()
         {
             match fs::read_to_string(&path).and_then(|s| {
-                parse_brush_pack(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                parse_brush_pack(&s)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
             }) {
                 Ok(imported) => {
                     let count = imported.len();
@@ -814,7 +855,12 @@ impl StudioState {
             .add_filter("SketchForge Brush Pack", &["json"])
             .save_file()
         {
-            let custom: Vec<BrushPreset> = self.brushes.iter().filter(|b| b.is_custom).cloned().collect();
+            let custom: Vec<BrushPreset> = self
+                .brushes
+                .iter()
+                .filter(|b| b.is_custom)
+                .cloned()
+                .collect();
             let list = if custom.is_empty() {
                 &self.brushes
             } else {
@@ -854,7 +900,10 @@ impl StudioState {
 
     pub fn load_reference_image_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"])
+            .add_filter(
+                "Images",
+                &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"],
+            )
             .pick_file()
         {
             match fs::read(&path)
@@ -1160,7 +1209,7 @@ impl StudioState {
         self.selection_mask = None;
         self.guides = create_default_guide_config(self.doc.width, self.doc.height);
         self.symmetry = SymmetryConfig::default();
-        self.flipbook = create_flipbook(self.doc.width, self.doc.height, 24, 1);
+        self.flipbook = FlipBookState::default();
         self.current_file_path = None;
         self.clear_interactive_sessions();
         self.composite_dirty = true;
@@ -1174,14 +1223,9 @@ impl StudioState {
         self.push_undo();
         self.doc.width = w;
         self.doc.height = h;
-        for layer in &mut self.doc.layers {
-            if let Some(ref buf) = layer.buffer {
-                layer.buffer = Some(buf.resize_canvas(w, h, anchor_x, anchor_y));
-            }
-            if let Some(ref m) = layer.mask {
-                layer.mask = Some(m.resize_canvas(w, h, anchor_x, anchor_y));
-            }
-        }
+        let resize = |buf: &PixelBuffer| buf.resize_canvas(w, h, anchor_x, anchor_y);
+        map_layer_tree_buffers(&mut self.doc.layers, &resize);
+        map_flipbook_buffers(&mut self.flipbook, &resize);
         self.selection_mask = None;
         self.guides = create_default_guide_config(w, h);
         self.composite_dirty = true;
@@ -1194,14 +1238,9 @@ impl StudioState {
         self.push_undo();
         self.doc.width = w;
         self.doc.height = h;
-        for layer in &mut self.doc.layers {
-            if let Some(ref buf) = layer.buffer {
-                layer.buffer = Some(buf.resample(w, h, filter));
-            }
-            if let Some(ref m) = layer.mask {
-                layer.mask = Some(m.resample(w, h, filter));
-            }
-        }
+        let resample = |buf: &PixelBuffer| buf.resample(w, h, filter);
+        map_layer_tree_buffers(&mut self.doc.layers, &resample);
+        map_flipbook_buffers(&mut self.flipbook, &resample);
         self.selection_mask = None;
         self.guides = create_default_guide_config(w, h);
         self.composite_dirty = true;
@@ -1214,14 +1253,9 @@ impl StudioState {
         self.push_undo();
         self.doc.width = cw as u32;
         self.doc.height = ch as u32;
-        for layer in &mut self.doc.layers {
-            if let Some(ref buf) = layer.buffer {
-                layer.buffer = Some(buf.crop(x, y, cw, ch));
-            }
-            if let Some(ref m) = layer.mask {
-                layer.mask = Some(m.crop(x, y, cw, ch));
-            }
-        }
+        let crop = |buf: &PixelBuffer| buf.crop(x, y, cw, ch);
+        map_layer_tree_buffers(&mut self.doc.layers, &crop);
+        map_flipbook_buffers(&mut self.flipbook, &crop);
         self.selection_mask = None;
         self.guides = create_default_guide_config(self.doc.width, self.doc.height);
         self.composite_dirty = true;
@@ -1243,14 +1277,9 @@ impl StudioState {
         let old_w = self.doc.width;
         self.doc.width = self.doc.height;
         self.doc.height = old_w;
-        for layer in &mut self.doc.layers {
-            if let Some(ref buf) = layer.buffer {
-                layer.buffer = Some(buf.rotate90(clockwise));
-            }
-            if let Some(ref m) = layer.mask {
-                layer.mask = Some(m.rotate90(clockwise));
-            }
-        }
+        let rotate = |buf: &PixelBuffer| buf.rotate90(clockwise);
+        map_layer_tree_buffers(&mut self.doc.layers, &rotate);
+        map_flipbook_buffers(&mut self.flipbook, &rotate);
         self.selection_mask = None;
         self.guides = create_default_guide_config(self.doc.width, self.doc.height);
         self.record_macro_event(if clockwise {
@@ -1527,10 +1556,13 @@ impl StudioState {
         if !self.flipbook.enabled || !self.is_playing_flipbook || self.flipbook.frames.is_empty() {
             return;
         }
-        let fps = self.flipbook.fps.max(1) as f64;
-        let frame_dur = Duration::from_secs_f64(1.0 / fps);
-        if self.last_frame_time.elapsed() >= frame_dur {
-            self.last_frame_time = Instant::now();
+        let mut changed = false;
+        loop {
+            let frame_dur = frame_duration(&self.flipbook, self.flipbook.current_frame);
+            if self.last_frame_time.elapsed() < frame_dur {
+                break;
+            }
+            self.last_frame_time += frame_dur;
             let next = self.flipbook.current_frame + 1;
             if next < self.flipbook.frames.len() {
                 self.flipbook.current_frame = next;
@@ -1538,14 +1570,22 @@ impl StudioState {
                 self.flipbook.current_frame = 0;
             } else {
                 self.is_playing_flipbook = false;
+                changed = true;
+                break;
             }
+            changed = true;
+        }
+        if changed {
             self.composite_dirty = true;
         }
     }
 
     pub fn import_images_as_frames_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"])
+            .add_filter(
+                "Images",
+                &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"],
+            )
             .pick_files()
         {
             self.push_undo();
@@ -1553,7 +1593,9 @@ impl StudioState {
             for path in paths {
                 if let Ok(bytes) = fs::read(&path) {
                     if let Ok(buf) = decode_image_bytes(&bytes) {
-                        let resized = if buf.width == self.doc.width && buf.height == self.doc.height {
+                        let resized = if buf.width == self.doc.width
+                            && buf.height == self.doc.height
+                        {
                             buf
                         } else {
                             buf.resample(self.doc.width, self.doc.height, ResampleFilter::Bilinear)
@@ -1590,28 +1632,12 @@ impl StudioState {
             .add_filter("Animated GIF", &["gif"])
             .save_file()
         {
-            let prev_onion = self.flipbook.onion_skin_enabled;
-            self.flipbook.onion_skin_enabled = false;
-            let rendered: Vec<PixelBuffer> = (0..self.flipbook.frames.len())
-                .map(|i| {
-                    composite_flipbook_frame(
-                        &self.flipbook,
-                        i,
-                        self.doc.width,
-                        self.doc.height,
-                        self.doc.background_color,
-                        self.doc.background_visible,
-                    )
-                })
-                .collect();
-            self.flipbook.onion_skin_enabled = prev_onion;
-            let delay_cs = (100 / self.flipbook.fps.max(1)).clamp(2, 500) as u16;
-            let bytes = encode_animated_gif89a(
-                &rendered,
+            let bytes = encode_flipbook_gif89a(
+                &self.flipbook,
                 self.doc.width,
                 self.doc.height,
-                delay_cs,
-                self.flipbook.loop_playback,
+                self.doc.background_color,
+                self.doc.background_visible,
             );
             match fs::write(&path, bytes) {
                 Ok(()) => self.show_toast("Exported FlipBook GIF"),
@@ -1688,6 +1714,77 @@ impl StudioState {
         }
     }
 
+    /// Save a named recovery point without changing the active project's Save destination.
+    pub fn save_snapshot_dialog(&mut self) {
+        let snapshot_dir = default_autosave_dir().join("Snapshots");
+        if let Err(error) = fs::create_dir_all(&snapshot_dir) {
+            self.show_toast(format!("Snapshot folder unavailable: {error}"));
+            return;
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let stem = ensure_sfb_filename(&self.doc.name);
+        let default_name = format!("{}-snapshot-{timestamp}.sfb", stem.trim_end_matches(".sfb"));
+        let Some(path) = rfd::FileDialog::new()
+            .set_directory(&snapshot_dir)
+            .set_file_name(&default_name)
+            .add_filter("SketchForge Snapshot", &["sfb"])
+            .save_file()
+        else {
+            return;
+        };
+
+        let mut snapshot = self.doc.clone();
+        if self.flipbook.enabled {
+            snapshot.flipbook = Some(self.flipbook.clone());
+        }
+        match serialize_project_sfb(&snapshot)
+            .map_err(|error| error.to_string())
+            .and_then(|json| fs::write(&path, json).map_err(|error| error.to_string()))
+        {
+            Ok(()) => self.show_toast(format!("Saved snapshot {}", path.display())),
+            Err(error) => self.show_toast(format!("Snapshot save failed: {error}")),
+        }
+    }
+
+    pub fn restore_snapshot_dialog(&mut self) {
+        let snapshot_dir = default_autosave_dir().join("Snapshots");
+        if let Some(path) = rfd::FileDialog::new()
+            .set_directory(snapshot_dir)
+            .add_filter("SketchForge Snapshot", &["sfb", "json"])
+            .pick_file()
+        {
+            self.open_file_path(&path);
+        }
+    }
+
+    pub fn validate_document(&self) -> Vec<String> {
+        validate_document_structure(&self.doc, Some(&self.flipbook))
+    }
+
+    pub fn validate_document_and_toast(&mut self) {
+        let issues = self.validate_document();
+        if issues.is_empty() {
+            self.show_toast("Document validation passed");
+        } else {
+            let summary = issues
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            let remainder = issues.len().saturating_sub(3);
+            let suffix = if remainder > 0 {
+                format!("; and {remainder} more")
+            } else {
+                String::new()
+            };
+            self.show_toast(format!("{} issue(s): {summary}{suffix}", issues.len()));
+        }
+    }
+
     fn save_project_to_path(&mut self, path: &Path) {
         let mut to_save = self.doc.clone();
         if self.flipbook.enabled {
@@ -1701,7 +1798,9 @@ impl StudioState {
                     let _ = clear_autosave_snapshot(None);
                     self.show_toast(format!(
                         "Saved {}",
-                        path.file_name().and_then(|s| s.to_str()).unwrap_or("project")
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("project")
                     ));
                 }
                 Err(e) => self.show_toast(format!("Save failed: {e}")),
@@ -1714,7 +1813,9 @@ impl StudioState {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 "SketchForge & Images",
-                &["json", "sfb", "skba", "psd", "png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"],
+                &[
+                    "json", "sfb", "skba", "psd", "png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif",
+                ],
             )
             .pick_file()
         {
@@ -1763,7 +1864,7 @@ impl StudioState {
                     if let Some(fb) = doc.flipbook.clone() {
                         self.flipbook = fb;
                     } else {
-                        self.flipbook.enabled = false;
+                        self.flipbook = FlipBookState::default();
                     }
                     self.guides = doc.guides.clone();
                     self.symmetry = doc.symmetry.clone();
@@ -1806,6 +1907,9 @@ impl StudioState {
                         active_layer_id: active,
                         ..Default::default()
                     };
+                    self.flipbook = FlipBookState::default();
+                    self.panels.flipbook = false;
+                    self.current_file_path = None;
                     self.guides = create_default_guide_config(w, h);
                     self.undo_stack.clear();
                     self.redo_stack.clear();
@@ -1852,6 +1956,9 @@ impl StudioState {
                     active_layer_id: Some("layer-1".to_string()),
                     ..Default::default()
                 };
+                self.flipbook = FlipBookState::default();
+                self.panels.flipbook = false;
+                self.current_file_path = None;
                 self.guides = create_default_guide_config(w, h);
                 self.undo_stack.clear();
                 self.redo_stack.clear();
@@ -1872,7 +1979,11 @@ impl StudioState {
     pub fn export_image_dialog(&mut self, format: &str) {
         self.rebuild_composite();
         let ext = format.to_ascii_lowercase();
-        let default_name = format!("{}.{}", self.doc.name, if ext == "sfb" { "sfb.json" } else { &ext });
+        let default_name = format!(
+            "{}.{}",
+            self.doc.name,
+            if ext == "sfb" { "sfb.json" } else { &ext }
+        );
         if let Some(path) = rfd::FileDialog::new()
             .set_file_name(&default_name)
             .add_filter(&ext.to_ascii_uppercase(), &[ext.as_str()])
@@ -1894,15 +2005,28 @@ impl StudioState {
         }
     }
 
-    pub fn autosave_check_and_tick(&mut self) {
+    pub fn autosave_check_and_tick(&mut self) -> Option<Duration> {
+        if !self.doc.dirty {
+            return None;
+        }
         let interval = Duration::from_millis(self.preferences.auto_save_interval_ms.max(500));
-        if self.doc.dirty && self.last_autosave_time.elapsed() >= interval {
+        let elapsed = self.last_autosave_time.elapsed();
+        if elapsed >= interval {
             self.last_autosave_time = Instant::now();
             let mut snap = self.doc.clone();
             if self.flipbook.enabled {
                 snap.flipbook = Some(self.flipbook.clone());
             }
-            let _ = save_autosave_snapshot(&snap, None);
+            if let Err(error) = save_autosave_snapshot(&snap, None) {
+                self.show_toast(format!("Auto-save failed: {error}"));
+            }
+            Some(interval)
+        } else {
+            Some(
+                interval
+                    .saturating_sub(elapsed)
+                    .max(Duration::from_millis(1)),
+            )
         }
     }
 
@@ -2195,7 +2319,10 @@ impl StudioState {
             return;
         }
         self.rebuild_composite();
-        let size = [self.composite.width as usize, self.composite.height as usize];
+        let size = [
+            self.composite.width as usize,
+            self.composite.height as usize,
+        ];
         let color_img = egui::ColorImage::from_rgba_unmultiplied(size, &self.composite.data);
         let opts = if self.pixel_preview {
             egui::TextureOptions::NEAREST
@@ -2269,7 +2396,11 @@ impl StudioState {
             return;
         }
         if ctrl && input.key_pressed(egui::Key::A) {
-            self.selection_mask = Some(SelectionMask::new_filled(self.doc.width, self.doc.height, 255));
+            self.selection_mask = Some(SelectionMask::new_filled(
+                self.doc.width,
+                self.doc.height,
+                255,
+            ));
             self.show_toast("Selected all");
             return;
         }
@@ -2329,7 +2460,9 @@ impl StudioState {
                 }
             } else if input.key_pressed(egui::Key::Tab) {
                 self.ui_hidden = !self.ui_hidden;
-            } else if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
+            } else if input.key_pressed(egui::Key::Delete)
+                || input.key_pressed(egui::Key::Backspace)
+            {
                 self.clear_active_layer();
             } else if input.key_pressed(egui::Key::Enter) {
                 if self.transform_tool.is_some() {

@@ -24,9 +24,24 @@ pub struct ColorRgba {
 }
 
 impl ColorRgba {
-    pub const TRANSPARENT: Self = Self { r: 0, g: 0, b: 0, a: 0 };
-    pub const BLACK: Self = Self { r: 0, g: 0, b: 0, a: 255 };
-    pub const WHITE: Self = Self { r: 255, g: 255, b: 255, a: 255 };
+    pub const TRANSPARENT: Self = Self {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
+    pub const BLACK: Self = Self {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    pub const WHITE: Self = Self {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 255,
+    };
 
     pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
         Self { r, g, b, a }
@@ -967,6 +982,8 @@ pub struct FlipBookFrame {
     pub index: usize,
     pub hold_frames: u32,
     pub keyframe: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag: String,
     pub background: Option<PixelBuffer>,
     pub midground: Option<PixelBuffer>,
     pub foreground: Option<PixelBuffer>,

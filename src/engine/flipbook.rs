@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::engine::blend_modes::{composite_buffer_over, CompositeOptions};
 use crate::types::{
     BlendMode, ColorRgba, FlipBookFrame, FlipBookState, FlipBookTrack, PixelBuffer,
@@ -21,10 +23,21 @@ fn new_blank_frame(index: usize, width: u32, height: u32) -> FlipBookFrame {
         index,
         hold_frames: 1,
         keyframe: true,
+        tag: String::new(),
         background: None,
         midground: None,
         foreground: Some(PixelBuffer::new(width, height)),
     }
+}
+
+/// Return the exposure time for a frame in timeline ticks at the current FPS.
+/// A zero hold or a missing frame uses one tick, and a zero FPS uses one FPS.
+pub fn frame_duration(fb: &FlipBookState, frame_index: usize) -> Duration {
+    let hold = fb
+        .frames
+        .get(frame_index)
+        .map_or(1, |frame| frame.hold_frames.max(1));
+    Duration::from_secs_f64(f64::from(hold) / f64::from(fb.fps.max(1)))
 }
 
 /// Create a new FlipBook animation timeline clamped to `1..=MAX_FLIPBOOK_FRAMES`.
@@ -170,6 +183,30 @@ pub fn composite_flipbook_frame(
     bg: ColorRgba,
     bg_visible: bool,
 ) -> PixelBuffer {
+    composite_frame(fb, frame_index, w, h, bg, bg_visible, fb.onion_skin_enabled)
+}
+
+/// Render the animation frame without onion-skin guides for export and sampling.
+pub fn composite_flipbook_frame_for_export(
+    fb: &FlipBookState,
+    frame_index: usize,
+    w: u32,
+    h: u32,
+    bg: ColorRgba,
+    bg_visible: bool,
+) -> PixelBuffer {
+    composite_frame(fb, frame_index, w, h, bg, bg_visible, false)
+}
+
+fn composite_frame(
+    fb: &FlipBookState,
+    frame_index: usize,
+    w: u32,
+    h: u32,
+    bg: ColorRgba,
+    bg_visible: bool,
+    show_onion: bool,
+) -> PixelBuffer {
     let mut out = if bg_visible {
         PixelBuffer::new_filled(w, h, bg)
     } else {
@@ -181,7 +218,7 @@ pub fn composite_flipbook_frame(
     }
 
     // Onion skinning (rendered beneath the current frame so active strokes stay crisp)
-    if fb.onion_skin_enabled && fb.onion_opacity > 0.0 {
+    if show_onion && fb.onion_opacity > 0.0 {
         let base_op = fb.onion_opacity.clamp(0.0, 1.0);
         let prev_tint = ColorRgba::rgb(235, 75, 75);
         let next_tint = ColorRgba::rgb(55, 195, 130);

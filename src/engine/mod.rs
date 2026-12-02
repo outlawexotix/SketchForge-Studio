@@ -3,6 +3,7 @@ pub mod brush_engine;
 pub mod brush_presets;
 pub mod color_engine;
 pub mod compositor;
+pub mod document_validation;
 pub mod file_io;
 pub mod fill_engine;
 pub mod flipbook;

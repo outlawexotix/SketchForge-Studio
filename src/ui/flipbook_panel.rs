@@ -1,3 +1,4 @@
+use crate::engine::file_io::export_flipbook_sprite_sheet;
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{FlipBookTrack, MAX_FLIPBOOK_FRAMES};
 
@@ -21,7 +22,14 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 // Enable FlipBook mode toggle
                 let fb_on = state.flipbook.enabled;
                 if ui
-                    .selectable_label(fb_on, if fb_on { "● FlipBook ON" } else { "○ FlipBook OFF" })
+                    .selectable_label(
+                        fb_on,
+                        if fb_on {
+                            "● FlipBook ON"
+                        } else {
+                            "○ FlipBook OFF"
+                        },
+                    )
                     .on_hover_text("Toggle FlipBook Animation Canvas Mode")
                     .clicked()
                 {
@@ -38,7 +46,11 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                     let prev = state.flipbook.current_frame.saturating_sub(1);
                     state.set_flipbook_frame(prev);
                 }
-                let play_label = if state.is_playing_flipbook { "⏸ Pause" } else { "▶ Play" };
+                let play_label = if state.is_playing_flipbook {
+                    "⏸ Pause"
+                } else {
+                    "▶ Play"
+                };
                 if ui.button(play_label).clicked() {
                     if !state.flipbook.enabled {
                         state.flipbook.enabled = true;
@@ -108,14 +120,20 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 {
                     state.delete_frame();
                 }
-                if ui.small_button("←").on_hover_text("Move Frame Left").clicked()
+                if ui
+                    .small_button("←")
+                    .on_hover_text("Move Frame Left")
+                    .clicked()
                     && state.flipbook.current_frame > 0
                 {
                     let cur = state.flipbook.current_frame;
                     state.reorder_frame(cur, cur - 1);
                     state.flipbook.current_frame = cur - 1;
                 }
-                if ui.small_button("→").on_hover_text("Move Frame Right").clicked()
+                if ui
+                    .small_button("→")
+                    .on_hover_text("Move Frame Right")
+                    .clicked()
                     && state.flipbook.current_frame + 1 < state.flipbook.frames.len()
                 {
                     let cur = state.flipbook.current_frame;
@@ -134,10 +152,22 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 if ui.button("Export...").clicked() {
                     state.active_dialog = ActiveDialog::FlipBookExport;
                 }
+                if ui
+                    .add_enabled(
+                        !state.flipbook.frames.is_empty(),
+                        egui::Button::new("Sprite Sheet…"),
+                    )
+                    .on_hover_text(
+                        "Save a PNG atlas and matching JSON metadata using a new filename",
+                    )
+                    .clicked()
+                {
+                    show_sprite_sheet_export(state);
+                }
             });
 
             // ---- Onion Skin Row ----
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut changed = false;
                 changed |= ui
                     .checkbox(&mut state.flipbook.onion_skin_enabled, "Onion Skin")
@@ -167,6 +197,9 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 if changed {
                     state.composite_dirty = true;
                 }
+
+                ui.separator();
+                show_frame_metadata(ui, state);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -198,10 +231,8 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                             } else {
                                 egui::Color32::from_rgb(38, 42, 50)
                             };
-                            let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(44.0, 38.0),
-                                egui::Sense::click(),
-                            );
+                            let (rect, resp) = ui
+                                .allocate_exact_size(egui::vec2(44.0, 38.0), egui::Sense::click());
                             ui.painter().rect_filled(rect, 4.0, fill);
                             ui.painter().rect_stroke(
                                 rect,
@@ -227,6 +258,19 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                                 egui::FontId::proportional(11.5),
                                 egui::Color32::WHITE,
                             );
+                            if !frame.tag.is_empty() {
+                                ui.painter().circle_filled(
+                                    rect.right_top() + egui::vec2(-6.0, 6.0),
+                                    2.5,
+                                    egui::Color32::from_rgb(245, 190, 90),
+                                );
+                            }
+                            let resp = resp.on_hover_ui(|ui| {
+                                ui.label(format!("Hold: {} frames", frame.hold_frames.max(1)));
+                                if !frame.tag.is_empty() {
+                                    ui.label(frame.tag.as_str());
+                                }
+                            });
                             if resp.clicked() {
                                 jump_to = Some(i);
                             }
@@ -238,4 +282,78 @@ pub fn show_flipbook_panel(ctx: &egui::Context, state: &mut StudioState) {
                 state.set_flipbook_frame(idx);
             }
         });
+}
+
+fn show_frame_metadata(ui: &mut egui::Ui, state: &mut StudioState) {
+    let index = state.flipbook.current_frame;
+    let Some(frame) = state.flipbook.frames.get(index) else {
+        return;
+    };
+    let draft_id = ui.id().with(("flipbook_frame_metadata", index));
+    let mut updated = None;
+    let response = ui.add_enabled_ui(!state.is_playing_flipbook, |ui| {
+        ui.menu_button("Frame Hold & Tag", |ui| {
+            let (mut hold, mut tag, mut keyframe) = ui
+                .ctx()
+                .data(|data| data.get_temp::<(u32, String, bool)>(draft_id))
+                .unwrap_or_else(|| (frame.hold_frames.max(1), frame.tag.clone(), frame.keyframe));
+            ui.horizontal(|ui| {
+                ui.label("Hold");
+                ui.add(
+                    egui::DragValue::new(&mut hold)
+                        .range(1..=u32::MAX)
+                        .suffix(" frames"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Tag");
+                ui.text_edit_singleline(&mut tag);
+            });
+            ui.checkbox(&mut keyframe, "Keyframe marker");
+            if ui.button("Apply").clicked() {
+                updated = Some((hold, tag.trim().to_owned(), keyframe));
+                ui.close_menu();
+            } else {
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(draft_id, (hold, tag, keyframe)));
+            }
+        })
+    });
+    if response.inner.response.clicked() {
+        ui.ctx()
+            .data_mut(|data| data.remove::<(u32, String, bool)>(draft_id));
+    }
+
+    if let Some((hold, tag, keyframe)) = updated {
+        if (hold, tag.as_str(), keyframe) != (frame.hold_frames, frame.tag.as_str(), frame.keyframe)
+        {
+            state.push_undo();
+            let frame = &mut state.flipbook.frames[index];
+            frame.hold_frames = hold;
+            frame.tag = tag;
+            frame.keyframe = keyframe;
+        }
+    }
+}
+
+fn show_sprite_sheet_export(state: &mut StudioState) {
+    let Some(path) = rfd::FileDialog::new()
+        .set_file_name("sprites.png")
+        .add_filter("Sprite Sheet", &["png"])
+        .save_file()
+    else {
+        return;
+    };
+
+    match export_flipbook_sprite_sheet(
+        &path,
+        &state.flipbook,
+        state.doc.width,
+        state.doc.height,
+        state.doc.background_color,
+        state.doc.background_visible,
+    ) {
+        Ok(()) => state.show_toast("Exported sprite sheet PNG and JSON"),
+        Err(error) => state.show_toast(format!("Sprite sheet export failed. {error}")),
+    }
 }

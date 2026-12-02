@@ -44,6 +44,14 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.save_project_as_dialog();
                         ui.close_menu();
                     }
+                    if ui.button("Save Version Snapshot...").clicked() {
+                        state.save_snapshot_dialog();
+                        ui.close_menu();
+                    }
+                    if ui.button("Restore Snapshot...").clicked() {
+                        state.restore_snapshot_dialog();
+                        ui.close_menu();
+                    }
                     ui.menu_button("Export Image", |ui| {
                         for (label, fmt) in [
                             ("PNG (Lossless RGBA)", "png"),
@@ -87,19 +95,29 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.active_dialog = ActiveDialog::Preferences;
                         ui.close_menu();
                     }
+                    if ui.button("Validate Document").clicked() {
+                        state.validate_document_and_toast();
+                        ui.close_menu();
+                    }
                 });
 
                 // ---- EDIT ----
                 ui.menu_button("Edit", |ui| {
                     if ui
-                        .add_enabled(!state.undo_stack.is_empty(), egui::Button::new("Undo  (Ctrl+Z)"))
+                        .add_enabled(
+                            !state.undo_stack.is_empty(),
+                            egui::Button::new("Undo  (Ctrl+Z)"),
+                        )
                         .clicked()
                     {
                         state.undo();
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(!state.redo_stack.is_empty(), egui::Button::new("Redo  (Ctrl+Y)"))
+                        .add_enabled(
+                            !state.redo_stack.is_empty(),
+                            egui::Button::new("Redo  (Ctrl+Y)"),
+                        )
                         .clicked()
                     {
                         state.redo();
@@ -119,7 +137,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         ui.close_menu();
                     }
                     if ui
-                        .add_enabled(state.clipboard.is_some(), egui::Button::new("Paste  (Ctrl+V)"))
+                        .add_enabled(
+                            state.clipboard.is_some(),
+                            egui::Button::new("Paste  (Ctrl+V)"),
+                        )
                         .clicked()
                     {
                         state.paste();

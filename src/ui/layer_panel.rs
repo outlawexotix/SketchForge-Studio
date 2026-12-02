@@ -1,7 +1,7 @@
 use crate::state::{ActiveDialog, StudioState};
 use crate::types::{
     AlphaMaskMode, BlurMode, ColorRgba, FxLayerData, HalftonePattern, LayerColorLabel, LayerKind,
-    ParticlePreset, ALL_BLEND_MODES,
+    LayerNode, ParticlePreset, ALL_BLEND_MODES,
 };
 
 #[derive(Default)]
@@ -317,6 +317,8 @@ pub fn show_layer_panel(
                                         label_color32(layer.color_label),
                                     );
 
+                                    paint_layer_icon(ui, layer);
+
                                     // Visibility toggle
                                     let eye = if layer.visible { "👁" } else { "—" };
                                     if ui.small_button(eye).clicked() {
@@ -538,6 +540,127 @@ pub fn show_layer_panel(
             });
         });
     state.panels.layer_editor = open;
+}
+
+fn paint_layer_icon(ui: &mut egui::Ui, layer: &LayerNode) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let inner = rect.shrink(3.0);
+    let seed = layer.id.bytes().fold(0x811c9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x01000193)
+    });
+    let (ink, tip) = match layer.kind {
+        LayerKind::Raster => (egui::Color32::from_rgb(154, 185, 221), "Raster image layer"),
+        LayerKind::Group => (egui::Color32::from_rgb(226, 185, 105), "Layer group"),
+        LayerKind::Text => (egui::Color32::from_rgb(139, 211, 164), "Text layer"),
+        LayerKind::Background => (egui::Color32::from_rgb(178, 188, 201), "Background layer"),
+        LayerKind::Effect => (egui::Color32::from_rgb(106, 206, 239), "Live effect layer"),
+    };
+    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(27, 31, 38));
+    painter.rect_stroke(
+        rect,
+        4.0,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(66, 74, 85)),
+    );
+
+    match layer.kind {
+        LayerKind::Raster => {
+            let cell = inner.width() / 3.0;
+            for y in 0..3 {
+                for x in 0..3 {
+                    if (seed.rotate_left((x + y * 3) * 3) >> 28) & 1 == 1 || x == y {
+                        let tile = egui::Rect::from_min_size(
+                            inner.min + egui::vec2(x as f32 * cell, y as f32 * cell),
+                            egui::vec2(cell - 0.7, cell - 0.7),
+                        );
+                        painter.rect_filled(tile, 0.6, ink);
+                    }
+                }
+            }
+        }
+        LayerKind::Group => {
+            let folder = egui::Rect::from_min_max(
+                egui::pos2(inner.left(), inner.top() + 3.0),
+                inner.right_bottom(),
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_size(inner.min, egui::vec2(inner.width() * 0.44, 4.0)),
+                1.0,
+                ink,
+            );
+            painter.rect_filled(folder, 2.0, ink);
+        }
+        LayerKind::Text => {
+            painter.text(
+                inner.center() + egui::vec2(0.0, -0.5),
+                egui::Align2::CENTER_CENTER,
+                "T",
+                egui::FontId::proportional(15.0),
+                ink,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(inner.left() + 1.0, inner.bottom() - 0.5),
+                    egui::pos2(inner.right() - 1.0, inner.bottom() - 0.5),
+                ],
+                egui::Stroke::new(1.0_f32, ink),
+            );
+        }
+        LayerKind::Background => {
+            let cell = inner.width() / 3.0;
+            for y in 0..3 {
+                for x in 0..3 {
+                    let color = if (x + y) % 2 == 0 { ink } else { egui::Color32::from_gray(72) };
+                    let tile = egui::Rect::from_min_size(
+                        inner.min + egui::vec2(x as f32 * cell, y as f32 * cell),
+                        egui::vec2(cell - 0.4, cell - 0.4),
+                    );
+                    painter.rect_filled(tile, 0.0, color);
+                }
+            }
+        }
+        LayerKind::Effect => {
+            let effect = layer.fx_data.as_ref().map(FxLayerData::kind);
+            if matches!(effect, Some(crate::types::FxKind::Halftone | crate::types::FxKind::Pixelate)) {
+                for y in 0..3 {
+                    for x in 0..3 {
+                        painter.circle_filled(
+                            egui::pos2(inner.left() + 3.0 + x as f32 * 4.0, inner.top() + 3.0 + y as f32 * 4.0),
+                            1.0 + ((seed >> ((x + y * 3) % 16)) & 1) as f32 * 0.4,
+                            ink,
+                        );
+                    }
+                }
+            } else if matches!(effect, Some(crate::types::FxKind::Blur | crate::types::FxKind::DropShadow)) {
+                for y in 0..3 {
+                    let row_y = inner.top() + 4.0 + y as f32 * 4.0;
+                    painter.line_segment(
+                        [egui::pos2(inner.left() + 1.0, row_y), egui::pos2(inner.right() - y as f32, row_y)],
+                        egui::Stroke::new(1.0_f32 + (2 - y) as f32 * 0.35, ink),
+                    );
+                }
+            } else {
+                let center = inner.center();
+                painter.circle_filled(center, 2.2, ink);
+                for ray in 0..4 {
+                    let theta = ray as f32 * std::f32::consts::FRAC_PI_2;
+                    let direction = egui::vec2(theta.cos(), theta.sin());
+                    painter.line_segment(
+                        [center + direction * 3.3, center + direction * 7.0],
+                        egui::Stroke::new(1.0_f32, ink),
+                    );
+                }
+            }
+        }
+    }
+
+    let tooltip = layer
+        .fx_data
+        .as_ref()
+        .filter(|_| layer.kind == LayerKind::Effect)
+        .map(|fx| format!("Live effect · {}", fx.kind().display_name()))
+        .unwrap_or_else(|| tip.to_string());
+    response.on_hover_text(tooltip);
 }
 
 const ALL_COLOR_LABELS: [LayerColorLabel; 8] = [

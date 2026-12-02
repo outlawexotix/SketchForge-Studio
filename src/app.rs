@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::engine::flipbook::frame_duration;
 use crate::platform::win_pen::install_pen_hook_for_active_window;
 use crate::state::StudioState;
 use crate::ui::brush_panel::{show_brush_panels, BrushPanelState};
@@ -62,11 +63,16 @@ impl eframe::App for SketchForgeApp {
         // Global shortcuts, FlipBook playback tick, and idle Auto-Save
         self.state.handle_hotkeys(ctx);
         self.state.tick_flipbook_playback();
-        self.state.autosave_check_and_tick();
+        if let Some(delay) = self.state.autosave_check_and_tick() {
+            ctx.request_repaint_after(delay);
+        }
 
         if self.state.is_playing_flipbook && self.state.flipbook.enabled {
-            let fps = self.state.flipbook.fps.max(1) as f64;
-            ctx.request_repaint_after(Duration::from_secs_f64((1.0 / fps).min(0.05)));
+            let duration = frame_duration(&self.state.flipbook, self.state.flipbook.current_frame);
+            let remaining = duration
+                .saturating_sub(self.state.last_frame_time.elapsed())
+                .max(Duration::from_millis(1));
+            ctx.request_repaint_after(remaining);
         }
 
         // Top Menu Bar & Studio Toolbar
@@ -89,7 +95,12 @@ impl eframe::App for SketchForgeApp {
         show_plugin_panel(ctx, &mut self.state, &mut self.plugin_ui);
 
         // Modal Dialogs
-        show_dialogs(ctx, &mut self.state, &mut self.dialog_ui, &mut self.plugin_ui);
+        show_dialogs(
+            ctx,
+            &mut self.state,
+            &mut self.dialog_ui,
+            &mut self.plugin_ui,
+        );
 
         // If any panel or dialog dirtied the canvas after viewport.show(), upload immediately and repaint
         if self.state.composite_dirty {
@@ -146,7 +157,10 @@ fn show_toast_banner(ctx: &egui::Context, state: &mut StudioState) {
         .show(ctx, |ui| {
             egui::Frame::none()
                 .fill(egui::Color32::from_rgba_unmultiplied(24, 28, 36, 235))
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(80, 145, 230)))
+                .stroke(egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgb(80, 145, 230),
+                ))
                 .rounding(6.0)
                 .inner_margin(egui::Margin::symmetric(14.0, 7.0))
                 .show(ui, |ui| {

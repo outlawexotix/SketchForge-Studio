@@ -93,7 +93,7 @@ Stack live effect layers anywhere in the layer hierarchy, blend or clip them to 
 | **Emboss** | Directional 3D lighting emboss with angle, strength, and height |
 
 ### Brush Engine, Guides & Symmetry
-- **86 factory brushes** across **17 brush sets** (*Basic, Classic, Texture Essentials, Synthetic Paint, Traditional, Texture, Shape, Splatter, Glow, Smudge, Designer, Artist, Pastel, Colorless, Fine Art, Half Tone, Markers*) + **18 procedural stamp & paper textures** + **9 DIY brush archetypes** + `.skbrushes` pack import/export.
+- **86 factory brushes** across **17 brush sets** (*Basic, Classic, Texture Essentials, Synthetic Paint, Traditional, Texture, Shape, Splatter, Glow, Smudge, Designer, Artist, Pastel, Colorless, Fine Art, Half Tone, Markers*) + **18 procedural stamp & paper textures** + **9 DIY brush archetypes** + `.skbrushes` pack import/export. Search the library by name, set, or brush type; distinct vector previews identify each brush at a glance.
 - **Steady Stroke** smoothing and **Predictive Stroke** shape snapping (*Line, Ellipse, Triangle, Quad, K-Curve*).
 - **Symmetry:** Vertical, Horizontal, Quadrant, Radial (`2–16` sectors + Kaleidoscope), and Free Axis.
 - **Drawing Guides:** Straight Ruler (with `15°` angle snap), Ellipse Guide, Curved B-Spline Ruler, **3 switchable French Curves**, and **1-Point / 2-Point / 3-Point / Fisheye Perspective Guides**.
@@ -101,14 +101,15 @@ Stack live effect layers anywhere in the layer hierarchy, blend or clip them to 
 
 ### Layers, Blend Modes, Fills, Selections & Warp
 - **25 Blend Modes:** *Normal, Multiply, Add, Screen, Overlay, Darken, Lighten, Color Burn, Color Dodge, Linear Burn, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Difference, Exclusion, Hue, Saturation, Color, Luminosity, Glow, Soft Glow, Replace*.
-- **Full Layer Stack Control:** Drag-and-drop `☰` reordering, per-row `▲`/`▼` buttons, Top/Up/Down/Bottom, **Import Image as Layer** (toolbar `+ Image`, menu, or drag-and-drop onto canvas), Layer Groups, Text Layers, Clipping Masks, Alpha / Inverse-Alpha Masks, Lock Layer, Lock Transparency, 8 Color Labels, Merge Down, Flatten, and Free Transform (`Move`).
+- **Full Layer Stack Control:** Drag-and-drop `☰` reordering, per-row `▲`/`▼` buttons, Top/Up/Down/Bottom, **Import Image as Layer** (toolbar `+ Image`, menu, or drag-and-drop onto canvas), Layer Groups, Text Layers, Clipping Masks, Alpha / Inverse-Alpha Masks, Lock Layer, Lock Transparency, 8 Color Labels, Merge Down, Flatten, and Free Transform (`Move`). Layer rows use distinct vector icons for raster, group, text, background, and effect layers.
 - **Fills & Selections:** Scanline Flood Fill (tolerance + sample current/all layers), Solid / Linear / Radial multi-stop Gradients, Lasso Fill, Rectangle / Lasso / Polygonal Lasso / Magic Wand selections (Replace/Add/Subtract, Invert, Marching Ants), Interactive Crop, and **4-Corner Homography Perspective Warp**.
 
 ### Color Studio, Live Adjustments & 2D FlipBook Animation
 - **Color Studio:** Color Wheel + SL controls, HSL / HSV / RGB / CMYK / Hex sliders, **5 Color Harmonies**, Color Randomizer, 4 built-in `.skcolors` palettes + import/export, and **Reference Image Loader + k-means Palette Extractor & Eyedropper**.
 - **Live Image Adjustments:** Brightness/Contrast, Hue/Saturation/Lightness (+ Colorize Grayscale), Color Balance (CMY/RGB), Grayscale, and Invert.
-- **FlipBook Animation:** Up to **1,000 frames**, configurable FPS (`1–60`), Foreground/Midground/Background tracks, customizable Previous/Next **Onion-Skin Ghosting**, image-sequence import, and export to **Animated GIF89a**, PNG Sequence, and `.skba`.
-- **File I/O & Recovery:** Native `.sfb.json` layered projects, **Layered PSD** read/write, Baseline RGBA **TIFF** (+ post-save verification), PNG, JPEG (quality slider), BMP, idle **Disk Auto-Save** (`0.5s`/`5s`/`20s`/`60s`) with crash recovery, Preferences backup/restore, and Action Macro recording/playback.
+- **FlipBook Animation:** Up to **1,000 frames**, configurable FPS (`1–60`), Foreground/Midground/Background tracks, customizable previous/next **Onion-Skin Ghosting**, and image-sequence import. In the timeline, select **Frame Hold & Tag** to set how many ticks a frame stays visible, add a text tag, or toggle the keyframe marker. At 24 FPS, a hold of three ticks lasts 125 ms. Tags, markers, and holds are saved with the animation.
+- **Animation export:** Export **Animated GIF89a**, a PNG sequence, a `.skba` animation, or a **Sprite Sheet**. The sprite sheet puts frames in timeline order, left to right and top to bottom, and writes a matching JSON file with the atlas size, FPS, loop setting, and each frame's zero-based index, pixel rectangle, hold, duration in milliseconds, tag, and keyframe marker. Use a new filename for the PNG/JSON pair. A single atlas supports up to 8,192 pixels per side and 128 MiB of RGBA data.
+- **File I/O & Recovery:** Native `.sfb.json` layered projects, **Layered PSD** read/write, Baseline RGBA **TIFF** (+ post-save verification), PNG, JPEG (quality slider), BMP, idle **Disk Auto-Save** (`0.5s`/`5s`/`20s`/`60s`) with crash recovery, named version snapshots, Preferences backup/restore, and Action Macro recording/playback. **File → Validate Document** reports structural and animation-track issues before export.
 - **Workspace Ergonomics:** Corner **Lagoon** radial marking menu, draggable **Brush Puck** & **Color Puck**, Auto-Hide UI, Fullscreen, Presentation Mode, and customizable Hotkeys.
 
 ---
@@ -159,12 +160,13 @@ The same native executable doubles as a **Model Context Protocol (JSON-RPC 2.0 o
 }
 ```
 
-### Exposed MCP Tools (23)
+### Exposed MCP Tools (24)
 - **Canvas & Projects:** `canvas_info`, `new_canvas`, `open_project`, `save_project`, `export_image` (`png`, `jpeg`, `bmp`, `tiff`, `psd`, `gif`)
 - **Layers & Special FX:** `list_layers`, `add_layer`, `import_image_layer`, `set_layer_props`, `add_fx_layer` (all 9 FX types), `merge_down`, `flatten_layers`
 - **Drawing & Color:** `list_brushes`, `draw_stroke`, `draw_shape`, `flood_fill`, `gradient_fill`, `apply_image_adjustments`
 - **Plugins:** `list_plugins`, `run_plugin`
 - **FlipBook Animation:** `flipbook_create`, `flipbook_add_frame`, `flipbook_export_gif`
+- **Validation:** `validate_document`
 
 ---
 
@@ -181,7 +183,7 @@ SketchForgeNative/
 │   ├── app.rs               # eframe::App studio shell & dark theme
 │   ├── types.rs             # Core domain types (layers, brushes, FX, guides, FlipBook)
 │   ├── platform/win_pen.rs  # Native Win32 WM_POINTER / Windows Ink FFI & calibration
-│   ├── mcp/mod.rs           # Embedded 23-tool MCP JSON-RPC 2.0 server
+│   ├── mcp/mod.rs           # Embedded 24-tool MCP JSON-RPC 2.0 server
 │   ├── state/mod.rs         # Studio state, undo/redo, file I/O, hotkeys, auto-save
 │   ├── engine/              # Pure Rust engines (82 unit tests):
 │   │   ├── pixel_buffer.rs  # RGBA buffer & 4 premultiplied resampling kernels

@@ -8,9 +8,11 @@ use serde_json::{json, Value};
 use crate::engine::brush_engine::{render_stroke_path, StrokeOptions, StrokePoint};
 use crate::engine::brush_presets::factory_brushes;
 use crate::engine::compositor::{composite_document, flatten_layers, merge_layer_down};
+use crate::engine::document_validation::validate_document as validate_document_structure;
 use crate::engine::file_io::{
-    decode_image_bytes, deserialize_project_sfb, encode_animated_gif89a, encode_bmp, encode_jpeg,
-    encode_png, encode_psd_layered, encode_tiff_rgba, serialize_project_sfb,
+    decode_image_bytes, deserialize_project_sfb, encode_animated_gif89a, encode_bmp,
+    encode_flipbook_gif89a, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
+    serialize_project_sfb,
 };
 use crate::engine::fill_engine::{apply_gradient_fill, flood_fill};
 use crate::engine::flipbook::{add_flipbook_frame, composite_flipbook_frame, create_flipbook};
@@ -18,11 +20,20 @@ use crate::engine::image_adjustments::apply_image_adjustments;
 use crate::engine::plugins::PluginRegistry;
 use crate::types::{
     AlphaMaskMode, BlendMode, BlurMode, BrushPreset, ColorRgba, DocumentState, FlipBookState,
-    FxKind, FxLayerData, GradientStop, HalftonePattern, ImageAdjustParams, LayerKind, LayerNode,
-    ParticlePreset, PixelBuffer, Point2D, TextLayerData, ALL_BRUSH_SETS,
+    FlipBookTrack, FxKind, FxLayerData, GradientStop, HalftonePattern, ImageAdjustParams,
+    LayerKind, LayerNode, ParticlePreset, PixelBuffer, Point2D, TextLayerData, ALL_BRUSH_SETS,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[derive(Clone, Copy)]
+enum DrawTarget {
+    Raster(usize),
+    FlipBook {
+        frame_index: usize,
+        track: FlipBookTrack,
+    },
+}
 
 pub struct McpServer {
     pub doc: DocumentState,
@@ -234,9 +245,155 @@ impl McpServer {
             .ok_or_else(|| "No Raster layer available in document".to_string())
     }
 
+    fn resolve_draw_target(&self, args: &Value) -> Result<DrawTarget, String> {
+        let has_frame_target = args.get("frame_index").is_some() || args.get("track").is_some();
+        if !has_frame_target {
+            return Ok(DrawTarget::Raster(self.resolve_raster_layer_index(
+                args.get("layer_id").and_then(Value::as_str),
+            )?));
+        }
+        if args.get("layer_id").is_some() {
+            return Err("Specify either layer_id or FlipBook frame/track, not both".to_string());
+        }
+
+        let flipbook = self.flipbook.as_ref().ok_or(
+            "FlipBook frame/track requires an active FlipBook; call flipbook_create first",
+        )?;
+        let frame_index = args
+            .get("frame_index")
+            .and_then(Value::as_u64)
+            .map(|value| value as usize)
+            .unwrap_or(flipbook.current_frame);
+        if frame_index >= flipbook.frames.len() {
+            return Err(format!(
+                "FlipBook frame_index {frame_index} is out of range ({} frames)",
+                flipbook.frames.len()
+            ));
+        }
+        let track = match args.get("track").and_then(Value::as_str) {
+            None => flipbook.active_track,
+            Some(value) if value.eq_ignore_ascii_case("foreground") => FlipBookTrack::Foreground,
+            Some(value) if value.eq_ignore_ascii_case("midground") => FlipBookTrack::Midground,
+            Some(value) if value.eq_ignore_ascii_case("background") => FlipBookTrack::Background,
+            Some(value) => {
+                return Err(format!(
+                    "Unknown FlipBook track '{value}' (expected foreground, midground, or background)"
+                ));
+            }
+        };
+        Ok(DrawTarget::FlipBook { frame_index, track })
+    }
+
+    fn draw_target_buffer_mut(
+        &mut self,
+        target: DrawTarget,
+        width: u32,
+        height: u32,
+    ) -> Result<&mut PixelBuffer, String> {
+        match target {
+            DrawTarget::Raster(index) => Ok(self
+                .doc
+                .layers
+                .get_mut(index)
+                .ok_or_else(|| "Raster target layer no longer exists".to_string())?
+                .buffer
+                .get_or_insert_with(|| PixelBuffer::new(width, height))),
+            DrawTarget::FlipBook { frame_index, track } => {
+                let flipbook = self
+                    .flipbook
+                    .as_mut()
+                    .ok_or("FlipBook is not active; call flipbook_create first")?;
+                let frame = flipbook
+                    .frames
+                    .get_mut(frame_index)
+                    .ok_or_else(|| format!("FlipBook frame_index {frame_index} is out of range"))?;
+                let buffer = match track {
+                    FlipBookTrack::Background => &mut frame.background,
+                    FlipBookTrack::Midground => &mut frame.midground,
+                    FlipBookTrack::Foreground => &mut frame.foreground,
+                };
+                Ok(buffer.get_or_insert_with(|| PixelBuffer::new(width, height)))
+            }
+        }
+    }
+
+    fn draw_target_source_buffer(
+        &self,
+        target: DrawTarget,
+        sample_all: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<PixelBuffer, String> {
+        match target {
+            DrawTarget::Raster(_) if sample_all => Ok(composite_document(
+                &self.doc.layers,
+                width,
+                height,
+                self.doc.background_color,
+                self.doc.background_visible,
+                0,
+            )),
+            DrawTarget::Raster(index) => Ok(self.doc.layers[index]
+                .buffer
+                .clone()
+                .unwrap_or_else(|| PixelBuffer::new(width, height))),
+            DrawTarget::FlipBook {
+                frame_index,
+                track: _,
+            } if sample_all => {
+                let mut flipbook = self
+                    .flipbook
+                    .clone()
+                    .ok_or("FlipBook is not active; call flipbook_create first")?;
+                flipbook.onion_skin_enabled = false;
+                Ok(composite_flipbook_frame(
+                    &flipbook,
+                    frame_index,
+                    width,
+                    height,
+                    self.doc.background_color,
+                    self.doc.background_visible,
+                ))
+            }
+            DrawTarget::FlipBook { frame_index, track } => {
+                let frame = self
+                    .flipbook
+                    .as_ref()
+                    .and_then(|fb| fb.frames.get(frame_index))
+                    .ok_or_else(|| format!("FlipBook frame_index {frame_index} is out of range"))?;
+                let buffer = match track {
+                    FlipBookTrack::Background => &frame.background,
+                    FlipBookTrack::Midground => &frame.midground,
+                    FlipBookTrack::Foreground => &frame.foreground,
+                };
+                Ok(buffer
+                    .clone()
+                    .unwrap_or_else(|| PixelBuffer::new(width, height)))
+            }
+        }
+    }
+
+    fn draw_target_description(&self, target: DrawTarget) -> Value {
+        match target {
+            DrawTarget::Raster(index) => json!({ "layer_id": self.doc.layers[index].id }),
+            DrawTarget::FlipBook { frame_index, track } => json!({
+                "frame_index": frame_index,
+                "track": format!("{track:?}").to_ascii_lowercase(),
+            }),
+        }
+    }
+
+    fn mark_draw_target_dirty(&mut self, target: DrawTarget) {
+        self.doc.dirty = true;
+        if matches!(target, DrawTarget::FlipBook { .. }) {
+            self.doc.flipbook = self.flipbook.clone();
+        }
+    }
+
     fn dispatch_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "canvas_info" => self.tool_canvas_info(),
+            "validate_document" => self.tool_validate_document(),
             "new_canvas" => self.tool_new_canvas(args),
             "open_project" => self.tool_open_project(args),
             "save_project" => self.tool_save_project(args),
@@ -288,6 +445,15 @@ impl McpServer {
         }))
     }
 
+    fn tool_validate_document(&self) -> Result<Value, String> {
+        let issues = validate_document_structure(&self.doc, self.flipbook.as_ref());
+        Ok(json!({
+            "valid": issues.is_empty(),
+            "issue_count": issues.len(),
+            "issues": issues,
+        }))
+    }
+
     fn tool_new_canvas(&mut self, args: &Value) -> Result<Value, String> {
         let width = args
             .get("width")
@@ -305,8 +471,9 @@ impl McpServer {
             .unwrap_or("Untitled")
             .to_string();
         let bg = match args.get("bg_hex").and_then(Value::as_str) {
-            Some(hex) => ColorRgba::from_hex(hex)
-                .ok_or_else(|| format!("Invalid bg_hex color: '{hex}'"))?,
+            Some(hex) => {
+                ColorRgba::from_hex(hex).ok_or_else(|| format!("Invalid bg_hex color: '{hex}'"))?
+            }
             None => ColorRgba::WHITE,
         };
 
@@ -337,8 +504,7 @@ impl McpServer {
                     .map_err(|e| format!("Failed creating parent directory: {e}"))?;
             }
         }
-        fs::write(path, &json_str)
-            .map_err(|e| format!("Failed writing project '{path}': {e}"))?;
+        fs::write(path, &json_str).map_err(|e| format!("Failed writing project '{path}': {e}"))?;
         self.doc.dirty = false;
         Ok(json!({
             "saved": true,
@@ -349,8 +515,7 @@ impl McpServer {
 
     fn tool_import_image_layer(&mut self, args: &Value) -> Result<Value, String> {
         let path = required_str(args, "path")?;
-        let bytes =
-            fs::read(path).map_err(|e| format!("Failed to read image '{path}': {e}"))?;
+        let bytes = fs::read(path).map_err(|e| format!("Failed to read image '{path}': {e}"))?;
         let decoded = decode_image_bytes(&bytes)?;
         let src_w = decoded.width;
         let src_h = decoded.height;
@@ -605,7 +770,13 @@ impl McpServer {
 
     fn tool_merge_down(&mut self, args: &Value) -> Result<Value, String> {
         let idx = self.resolve_target_layer_index(args.get("layer_id").and_then(Value::as_str))?;
-        if !merge_layer_down(&mut self.doc.layers, idx, self.doc.width, self.doc.height, 0) {
+        if !merge_layer_down(
+            &mut self.doc.layers,
+            idx,
+            self.doc.width,
+            self.doc.height,
+            0,
+        ) {
             return Err(format!("Cannot merge layer at index {idx} down"));
         }
         let target_id = self.doc.layers[idx - 1].id.clone();
@@ -690,23 +861,43 @@ impl McpServer {
             .ok_or_else(|| format!("Invalid color_hex: '{color_hex}'"))?;
 
         let brush = self.resolve_brush(args);
-        let idx = self.resolve_raster_layer_index(args.get("layer_id").and_then(Value::as_str))?;
+        let target = self.resolve_draw_target(args)?;
         let w = self.doc.width;
         let h = self.doc.height;
-        let preserve_alpha = self.doc.layers[idx].preserve_alpha;
-        let buf = self.doc.layers[idx]
-            .buffer
-            .get_or_insert_with(|| PixelBuffer::new(w, h));
+        let preserve_alpha = match target {
+            DrawTarget::Raster(index) => self.doc.layers[index].preserve_alpha,
+            DrawTarget::FlipBook { .. } => false,
+        };
 
         let opts = StrokeOptions {
             preserve_alpha,
             ..Default::default()
         };
-        let dabs = render_stroke_path(buf, &brush, color, &points, &opts);
-        self.doc.dirty = true;
+        let dabs = render_stroke_path(
+            self.draw_target_buffer_mut(target, w, h)?,
+            &brush,
+            color,
+            &points,
+            &opts,
+        );
+        self.mark_draw_target_dirty(target);
+
+        let layer_id = match target {
+            DrawTarget::Raster(index) => Some(self.doc.layers[index].id.clone()),
+            DrawTarget::FlipBook { .. } => None,
+        };
+        let (frame_index, track) = match target {
+            DrawTarget::Raster(_) => (None, None),
+            DrawTarget::FlipBook { frame_index, track } => (
+                Some(frame_index),
+                Some(format!("{track:?}").to_ascii_lowercase()),
+            ),
+        };
 
         Ok(json!({
-            "layer_id": self.doc.layers[idx].id,
+            "layer_id": layer_id,
+            "frame_index": frame_index,
+            "track": track,
             "brush_id": brush.id,
             "points_count": points.len(),
             "dabs_rendered": dabs,
@@ -756,22 +947,42 @@ impl McpServer {
             }
         };
 
-        let idx = self.resolve_raster_layer_index(args.get("layer_id").and_then(Value::as_str))?;
+        let target = self.resolve_draw_target(args)?;
         let w = self.doc.width;
         let h = self.doc.height;
-        let preserve_alpha = self.doc.layers[idx].preserve_alpha;
-        let buf = self.doc.layers[idx]
-            .buffer
-            .get_or_insert_with(|| PixelBuffer::new(w, h));
+        let preserve_alpha = match target {
+            DrawTarget::Raster(index) => self.doc.layers[index].preserve_alpha,
+            DrawTarget::FlipBook { .. } => false,
+        };
         let opts = StrokeOptions {
             preserve_alpha,
             ..Default::default()
         };
-        let dabs = render_stroke_path(buf, &brush, color, &points, &opts);
-        self.doc.dirty = true;
+        let dabs = render_stroke_path(
+            self.draw_target_buffer_mut(target, w, h)?,
+            &brush,
+            color,
+            &points,
+            &opts,
+        );
+        self.mark_draw_target_dirty(target);
+
+        let layer_id = match target {
+            DrawTarget::Raster(index) => Some(self.doc.layers[index].id.clone()),
+            DrawTarget::FlipBook { .. } => None,
+        };
+        let (frame_index, track) = match target {
+            DrawTarget::Raster(_) => (None, None),
+            DrawTarget::FlipBook { frame_index, track } => (
+                Some(frame_index),
+                Some(format!("{track:?}").to_ascii_lowercase()),
+            ),
+        };
 
         Ok(json!({
-            "layer_id": self.doc.layers[idx].id,
+            "layer_id": layer_id,
+            "frame_index": frame_index,
+            "track": track,
             "shape": shape,
             "dabs_rendered": dabs,
         }))
@@ -804,31 +1015,16 @@ impl McpServer {
             .unwrap_or(1.0)
             .clamp(0.0, 1.0) as f32;
 
-        let idx = self.resolve_raster_layer_index(args.get("layer_id").and_then(Value::as_str))?;
+        let target = self.resolve_draw_target(args)?;
         let w = self.doc.width;
         let h = self.doc.height;
-        let sample_buf = if sample_all {
-            composite_document(
-                &self.doc.layers,
-                w,
-                h,
-                self.doc.background_color,
-                self.doc.background_visible,
-                0,
-            )
-        } else {
-            self.doc.layers[idx]
-                .buffer
-                .clone()
-                .unwrap_or_else(|| PixelBuffer::new(w, h))
+        let sample_buf = self.draw_target_source_buffer(target, sample_all, w, h)?;
+        let preserve_alpha = match target {
+            DrawTarget::Raster(index) => self.doc.layers[index].preserve_alpha,
+            DrawTarget::FlipBook { .. } => false,
         };
-
-        let preserve_alpha = self.doc.layers[idx].preserve_alpha;
-        let target = self.doc.layers[idx]
-            .buffer
-            .get_or_insert_with(|| PixelBuffer::new(w, h));
         let filled = flood_fill(
-            target,
+            self.draw_target_buffer_mut(target, w, h)?,
             &sample_buf,
             x,
             y,
@@ -838,10 +1034,10 @@ impl McpServer {
             preserve_alpha,
             None,
         );
-        self.doc.dirty = true;
+        self.mark_draw_target_dirty(target);
 
         Ok(json!({
-            "layer_id": self.doc.layers[idx].id,
+            "target": self.draw_target_description(target),
             "pixels_filled": filled,
         }))
     }
@@ -886,15 +1082,15 @@ impl McpServer {
             },
         ];
 
-        let idx = self.resolve_raster_layer_index(args.get("layer_id").and_then(Value::as_str))?;
+        let target = self.resolve_draw_target(args)?;
         let w = self.doc.width;
         let h = self.doc.height;
-        let preserve_alpha = self.doc.layers[idx].preserve_alpha;
-        let target = self.doc.layers[idx]
-            .buffer
-            .get_or_insert_with(|| PixelBuffer::new(w, h));
+        let preserve_alpha = match target {
+            DrawTarget::Raster(index) => self.doc.layers[index].preserve_alpha,
+            DrawTarget::FlipBook { .. } => false,
+        };
         let filled = apply_gradient_fill(
-            target,
+            self.draw_target_buffer_mut(target, w, h)?,
             radial,
             Point2D::new(x1, y1),
             Point2D::new(x2, y2),
@@ -903,10 +1099,10 @@ impl McpServer {
             preserve_alpha,
             None,
         );
-        self.doc.dirty = true;
+        self.mark_draw_target_dirty(target);
 
         Ok(json!({
-            "layer_id": self.doc.layers[idx].id,
+            "target": self.draw_target_description(target),
             "radial": radial,
             "pixels_filled": filled,
         }))
@@ -948,17 +1144,15 @@ impl McpServer {
                 .unwrap_or(false),
         };
 
-        let idx = self.resolve_raster_layer_index(args.get("layer_id").and_then(Value::as_str))?;
+        let target = self.resolve_draw_target(args)?;
         let w = self.doc.width;
         let h = self.doc.height;
-        let buf = self.doc.layers[idx]
-            .buffer
-            .get_or_insert_with(|| PixelBuffer::new(w, h));
+        let buf = self.draw_target_buffer_mut(target, w, h)?;
         *buf = apply_image_adjustments(buf, &params, None);
-        self.doc.dirty = true;
+        self.mark_draw_target_dirty(target);
 
         Ok(json!({
-            "layer_id": self.doc.layers[idx].id,
+            "target": self.draw_target_description(target),
             "applied": true,
         }))
     }
@@ -1039,10 +1233,7 @@ impl McpServer {
             .or_else(|| args.get("id"))
             .and_then(Value::as_str)
             .ok_or("Missing required string 'plugin_id'")?;
-        let frame_index = args
-            .get("frame_index")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+        let frame_index = args.get("frame_index").and_then(Value::as_u64).unwrap_or(0) as usize;
         let msg = self
             .plugins
             .execute_plugin(plugin_id, &mut self.doc, frame_index)?;
@@ -1095,26 +1286,12 @@ impl McpServer {
             .flipbook
             .as_ref()
             .ok_or("FlipBook is not active; call flipbook_create first")?;
-        let mut rendered_frames = Vec::with_capacity(fb.frames.len());
-        let mut fb_no_onion = fb.clone();
-        fb_no_onion.onion_skin_enabled = false;
-        for i in 0..fb_no_onion.frames.len() {
-            rendered_frames.push(composite_flipbook_frame(
-                &fb_no_onion,
-                i,
-                self.doc.width,
-                self.doc.height,
-                self.doc.background_color,
-                self.doc.background_visible,
-            ));
-        }
-        let delay_cs = (100u32 / fb.fps.max(1)).clamp(2, 500) as u16;
-        let gif_bytes = encode_animated_gif89a(
-            &rendered_frames,
+        let gif_bytes = encode_flipbook_gif89a(
+            fb,
             self.doc.width,
             self.doc.height,
-            delay_cs,
-            fb.loop_playback,
+            self.doc.background_color,
+            self.doc.background_visible,
         );
         if let Some(parent) = Path::new(path).parent() {
             if !parent.as_os_str().is_empty() {
@@ -1122,13 +1299,12 @@ impl McpServer {
                     .map_err(|e| format!("Failed creating parent dir: {e}"))?;
             }
         }
-        fs::write(path, &gif_bytes)
-            .map_err(|e| format!("Failed writing GIF '{path}': {e}"))?;
+        fs::write(path, &gif_bytes).map_err(|e| format!("Failed writing GIF '{path}': {e}"))?;
         Ok(json!({
             "exported": true,
             "format": "gif",
             "path": path,
-            "frames": rendered_frames.len(),
+            "frames": fb.frames.len(),
             "bytes": gif_bytes.len(),
         }))
     }
@@ -1146,10 +1322,7 @@ impl McpServer {
                     .map(|s| s.to_ascii_lowercase())
             })
             .unwrap_or_else(|| "png".to_string());
-        let frame_index = args
-            .get("frame_index")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+        let frame_index = args.get("frame_index").and_then(Value::as_u64).unwrap_or(0) as usize;
         let quality = args
             .get("quality")
             .and_then(Value::as_u64)
@@ -1215,8 +1388,8 @@ impl McpServer {
             }
             other => {
                 return Err(format!(
-                    "Unsupported export format '{other}' (expected png, jpeg, bmp, tiff, psd, or gif)"
-                ))
+                "Unsupported export format '{other}' (expected png, jpeg, bmp, tiff, psd, or gif)"
+            ))
             }
         };
 
@@ -1585,6 +1758,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             &[],
         ),
         tool_def(
+            "validate_document",
+            "Check layer IDs, active-layer references, buffer dimensions, opacity values, and FlipBook frame consistency.",
+            json!({}),
+            &[],
+        ),
+        tool_def(
             "new_canvas",
             "Create a new blank document with specified dimensions and optional background color.",
             json!({
@@ -1690,9 +1869,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "draw_stroke",
-            "Render a real pressure-sensitive brush stroke along a sequence of points.",
+            "Render a pressure-sensitive brush stroke. Target a raster layer with layer_id, or target a FlipBook frame using frame_index and optional track.",
             json!({
                 "layer_id": { "type": "string" },
+                "frame_index": { "type": "integer", "minimum": 0 },
+                "track": { "type": "string", "enum": ["foreground", "midground", "background"] },
                 "brush_id": { "type": "string" },
                 "color_hex": { "type": "string" },
                 "size": { "type": "number" },
@@ -1714,9 +1895,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "draw_shape",
-            "Draw a geometric line, rectangle, or oval using the specified brush.",
+            "Draw a geometric line, rectangle, or oval using the specified brush. Target a raster layer with layer_id, or a FlipBook frame using frame_index and optional track.",
             json!({
                 "layer_id": { "type": "string" },
+                "frame_index": { "type": "integer", "minimum": 0 },
+                "track": { "type": "string", "enum": ["foreground", "midground", "background"] },
                 "shape": { "type": "string", "enum": ["line", "rectangle", "oval"] },
                 "x1": { "type": "number" },
                 "y1": { "type": "number" },
@@ -1731,9 +1914,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "flood_fill",
-            "Run scanline flood fill at (x, y) with tolerance and optional sample-all-layers.",
+            "Run scanline flood fill at (x, y) with tolerance and optional sample-all-layers. Target a raster layer with layer_id, or a FlipBook frame using frame_index and optional track.",
             json!({
                 "layer_id": { "type": "string" },
+                "frame_index": { "type": "integer", "minimum": 0 },
+                "track": { "type": "string", "enum": ["foreground", "midground", "background"] },
                 "x": { "type": "integer" },
                 "y": { "type": "integer" },
                 "color_hex": { "type": "string" },
@@ -1745,9 +1930,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "gradient_fill",
-            "Render a linear or radial gradient fill onto the target raster layer.",
+            "Render a linear or radial gradient fill onto a raster layer or selected FlipBook frame track.",
             json!({
                 "layer_id": { "type": "string" },
+                "frame_index": { "type": "integer", "minimum": 0 },
+                "track": { "type": "string", "enum": ["foreground", "midground", "background"] },
                 "type": { "type": "string", "enum": ["linear", "radial"] },
                 "x1": { "type": "number" },
                 "y1": { "type": "number" },
@@ -1761,9 +1948,11 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "apply_image_adjustments",
-            "Apply brightness, contrast, HSL, RGB color balance, grayscale, colorize, or invert to a raster layer.",
+            "Apply brightness, contrast, HSL, RGB color balance, grayscale, colorize, or invert to a raster layer or selected FlipBook frame track.",
             json!({
                 "layer_id": { "type": "string" },
+                "frame_index": { "type": "integer", "minimum": 0 },
+                "track": { "type": "string", "enum": ["foreground", "midground", "background"] },
                 "hue_shift": { "type": "number" },
                 "saturation": { "type": "number" },
                 "lightness": { "type": "number" },
@@ -2009,7 +2198,10 @@ mod tests {
             "run_plugin",
             json!({ "plugin_id": "comic-panels" }),
         );
-        assert!(plug_res["message"].as_str().unwrap().contains("Comic Panel Grid"));
+        assert!(plug_res["message"]
+            .as_str()
+            .unwrap()
+            .contains("Comic Panel Grid"));
 
         // 7. import_image_layer from a temp PNG
         let src_png_path = dir.join("stamp.png");

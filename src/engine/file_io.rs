@@ -1,9 +1,15 @@
-use std::io::Cursor;
+use std::borrow::Borrow;
+use std::fs::{self, OpenOptions};
+use std::io::{Cursor, Write};
+use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder, ImageFormat, RgbaImage};
+use serde::Serialize;
 
 use crate::engine::compositor::composite_document;
+use crate::engine::flipbook::{composite_flipbook_frame_for_export, frame_duration};
 use crate::types::{
     ActionMacro, BlendMode, ColorRgba, DocumentState, FlipBookState, LayerKind, LayerNode,
     PixelBuffer,
@@ -61,9 +67,8 @@ pub fn verify_tiff_bytes(bytes: &[u8]) -> Result<(u32, u32), String> {
     if bytes.len() < 8 {
         return Err("TIFF data too short".to_string());
     }
-    let valid_magic =
-        (bytes[0] == b'I' && bytes[1] == b'I' && bytes[2] == 42 && bytes[3] == 0)
-            || (bytes[0] == b'M' && bytes[1] == b'M' && bytes[2] == 0 && bytes[3] == 42);
+    let valid_magic = (bytes[0] == b'I' && bytes[1] == b'I' && bytes[2] == 42 && bytes[3] == 0)
+        || (bytes[0] == b'M' && bytes[1] == b'M' && bytes[2] == 0 && bytes[3] == 42);
     if !valid_magic {
         return Err("Invalid TIFF header magic".to_string());
     }
@@ -653,7 +658,13 @@ fn lzw_encode_gif(indices: &[u8], min_code_size: u8) -> Vec<u8> {
         }
     };
 
-    emit(clear_code, code_size, &mut bit_buf, &mut bit_count, &mut bitstream);
+    emit(
+        clear_code,
+        code_size,
+        &mut bit_buf,
+        &mut bit_count,
+        &mut bitstream,
+    );
 
     if let Some(&first) = indices.first() {
         let mut prefix = first as u16;
@@ -661,7 +672,13 @@ fn lzw_encode_gif(indices: &[u8], min_code_size: u8) -> Vec<u8> {
             if let Some(&found) = dict.get(&(prefix, k)) {
                 prefix = found;
             } else {
-                emit(prefix, code_size, &mut bit_buf, &mut bit_count, &mut bitstream);
+                emit(
+                    prefix,
+                    code_size,
+                    &mut bit_buf,
+                    &mut bit_count,
+                    &mut bitstream,
+                );
                 if next_code < 4096 {
                     dict.insert((prefix, k), next_code);
                     // Bump code_size when next_code reaches 1 << code_size (up to 12 bits)
@@ -670,7 +687,13 @@ fn lzw_encode_gif(indices: &[u8], min_code_size: u8) -> Vec<u8> {
                     }
                     next_code += 1;
                 } else {
-                    emit(clear_code, code_size, &mut bit_buf, &mut bit_count, &mut bitstream);
+                    emit(
+                        clear_code,
+                        code_size,
+                        &mut bit_buf,
+                        &mut bit_count,
+                        &mut bitstream,
+                    );
                     dict.clear();
                     code_size = min_code_size + 1;
                     next_code = eoi_code + 1;
@@ -678,11 +701,23 @@ fn lzw_encode_gif(indices: &[u8], min_code_size: u8) -> Vec<u8> {
                 prefix = k as u16;
             }
         }
-        emit(prefix, code_size, &mut bit_buf, &mut bit_count, &mut bitstream);
+        emit(
+            prefix,
+            code_size,
+            &mut bit_buf,
+            &mut bit_count,
+            &mut bitstream,
+        );
     }
 
     // Emit EOI at current code_size (after any final code-size bump)
-    emit(eoi_code, code_size, &mut bit_buf, &mut bit_count, &mut bitstream);
+    emit(
+        eoi_code,
+        code_size,
+        &mut bit_buf,
+        &mut bit_count,
+        &mut bitstream,
+    );
     if bit_count > 0 {
         bitstream.push((bit_buf & 0xFF) as u8);
     }
@@ -705,6 +740,50 @@ pub fn encode_animated_gif89a(
     w: u32,
     h: u32,
     delay_cs: u16,
+    loop_forever: bool,
+) -> Vec<u8> {
+    encode_gif_frames(
+        frames.iter().map(|frame| (frame, delay_cs)),
+        w,
+        h,
+        loop_forever,
+    )
+}
+
+/// Encode the timeline one frame at a time, honoring holds and loop settings.
+pub fn encode_flipbook_gif89a(
+    flipbook: &FlipBookState,
+    width: u32,
+    height: u32,
+    background: ColorRgba,
+    background_visible: bool,
+) -> Vec<u8> {
+    let fps = u64::from(flipbook.fps.max(1));
+    let mut elapsed_ticks = 0u64;
+    let mut elapsed_cs = 0u64;
+    let frames = flipbook.frames.iter().enumerate().map(|(index, frame)| {
+        // Round cumulative time to centiseconds to avoid drift at rates like 24 FPS.
+        elapsed_ticks += u64::from(frame.hold_frames.max(1));
+        let end_cs = (elapsed_ticks * 100 + fps / 2) / fps;
+        let delay_cs = (end_cs - elapsed_cs).clamp(2, u64::from(u16::MAX)) as u16;
+        elapsed_cs = end_cs;
+        let pixels = composite_flipbook_frame_for_export(
+            flipbook,
+            index,
+            width,
+            height,
+            background,
+            background_visible,
+        );
+        (pixels, delay_cs)
+    });
+    encode_gif_frames(frames, width, height, flipbook.loop_playback)
+}
+
+fn encode_gif_frames<B: Borrow<PixelBuffer>>(
+    frames: impl IntoIterator<Item = (B, u16)>,
+    w: u32,
+    h: u32,
     loop_forever: bool,
 ) -> Vec<u8> {
     let gw = w.min(u16::MAX as u32) as u16;
@@ -731,8 +810,9 @@ pub fn encode_animated_gif89a(
         out.extend_from_slice(&[0x03, 0x01, 0x00, 0x00, 0x00]);
     }
 
-    let delay_bytes = delay_cs.to_le_bytes();
-    for frame in frames {
+    for (frame, delay_cs) in frames {
+        let frame = frame.borrow();
+        let delay_bytes = delay_cs.to_le_bytes();
         // Graphic Control Extension (disposal=2 restore bg, transparent flag=1, index=255)
         out.extend_from_slice(&[
             0x21,
@@ -767,6 +847,141 @@ pub fn encode_animated_gif89a(
     // GIF Trailer
     out.push(0x3B);
     out
+}
+
+const MAX_SPRITE_SHEET_SIDE: u32 = 8192;
+const MAX_SPRITE_SHEET_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct SpriteSheetMetadata<'a> {
+    version: u32,
+    image: &'a str,
+    width: u32,
+    height: u32,
+    fps: u32,
+    loop_playback: bool,
+    frames: Vec<SpriteSheetFrame<'a>>,
+}
+
+#[derive(Serialize)]
+struct SpriteSheetFrame<'a> {
+    index: usize,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    hold_frames: u32,
+    duration_ms: f64,
+    tag: &'a str,
+    keyframe: bool,
+}
+
+/// Write a row-major RGBA sprite sheet and a JSON sidecar with timeline metadata.
+pub fn export_flipbook_sprite_sheet(
+    path: &Path,
+    flipbook: &FlipBookState,
+    frame_width: u32,
+    frame_height: u32,
+    background: ColorRgba,
+    background_visible: bool,
+) -> Result<(), String> {
+    let count = u32::try_from(flipbook.frames.len()).map_err(|_| "Too many frames")?;
+    if count == 0 || frame_width == 0 || frame_height == 0 {
+        return Err("Sprite sheet requires at least one frame with a nonempty canvas".to_string());
+    }
+
+    let (columns, width, height) = (1..=count.min(MAX_SPRITE_SHEET_SIDE / frame_width))
+        .filter_map(|columns| {
+            let rows = count.div_ceil(columns);
+            let width = frame_width * columns;
+            let height = frame_height.checked_mul(rows)?;
+            let bytes = u64::from(width) * u64::from(height) * 4;
+            (height <= MAX_SPRITE_SHEET_SIDE && bytes <= MAX_SPRITE_SHEET_BYTES)
+                .then_some((columns, width, height))
+        })
+        .min_by_key(|&(_, width, height)| (width.max(height), width * height))
+        .ok_or("Sprite sheet exceeds 8,192 pixels per side or 128 MiB of RGBA data")?;
+
+    let png_path = path.with_extension("png");
+    let image_name = png_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Sprite sheet requires a valid PNG filename")?;
+    let mut metadata = SpriteSheetMetadata {
+        version: 1,
+        image: image_name,
+        width,
+        height,
+        fps: flipbook.fps.max(1),
+        loop_playback: flipbook.loop_playback,
+        frames: Vec::with_capacity(count as usize),
+    };
+    let sheet_stride = width as usize * 4;
+    let frame_stride = frame_width as usize * 4;
+    let mut sheet = vec![0; sheet_stride * height as usize];
+    for (index, frame) in flipbook.frames.iter().enumerate() {
+        let x = index as u32 % columns * frame_width;
+        let y = index as u32 / columns * frame_height;
+        let pixels = composite_flipbook_frame_for_export(
+            flipbook,
+            index,
+            frame_width,
+            frame_height,
+            background,
+            background_visible,
+        );
+        for (row, source) in pixels.data.chunks_exact(frame_stride).enumerate() {
+            let offset = (y as usize + row) * sheet_stride + x as usize * 4;
+            sheet[offset..offset + frame_stride].copy_from_slice(source);
+        }
+        metadata.frames.push(SpriteSheetFrame {
+            index,
+            x,
+            y,
+            width: frame_width,
+            height: frame_height,
+            hold_frames: frame.hold_frames.max(1),
+            duration_ms: frame_duration(flipbook, index).as_secs_f64() * 1000.0,
+            tag: &frame.tag,
+            keyframe: frame.keyframe,
+        });
+    }
+
+    let json = serde_json::to_vec_pretty(&metadata)
+        .map_err(|error| format!("Sprite sheet metadata encode failed: {error}"))?;
+    let json_path = png_path.with_extension("json");
+    let mut png_file = create_sprite_sheet_output(&png_path)?;
+    let mut json_file = match create_sprite_sheet_output(&json_path) {
+        Ok(file) => file,
+        Err(error) => {
+            drop(png_file);
+            let _ = fs::remove_file(&png_path);
+            return Err(error);
+        }
+    };
+    let result = PngEncoder::new(&mut png_file)
+        .write_image(&sheet, width, height, ColorType::Rgba8.into())
+        .map_err(|error| format!("Sprite sheet PNG write failed: {error}"))
+        .and_then(|()| {
+            json_file
+                .write_all(&json)
+                .map_err(|error| format!("Sprite sheet metadata write failed: {error}"))
+        });
+    drop(png_file);
+    drop(json_file);
+    if result.is_err() {
+        let _ = fs::remove_file(&png_path);
+        let _ = fs::remove_file(&json_path);
+    }
+    result
+}
+
+fn create_sprite_sheet_output(path: &Path) -> Result<fs::File, String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("Cannot create '{}': {error}", path.display()))
 }
 
 pub fn serialize_project_sfb(doc: &DocumentState) -> Result<String, String> {
@@ -913,7 +1128,10 @@ mod tests {
         let mac = ActionMacro {
             id: "mac-1".to_string(),
             name: "Quick Flip".to_string(),
-            events: vec![ActionMacroEvent::FlipHorizontal, ActionMacroEvent::InvertColors],
+            events: vec![
+                ActionMacroEvent::FlipHorizontal,
+                ActionMacroEvent::InvertColors,
+            ],
         };
         let mac_json = serialize_action_macro(&mac).unwrap();
         assert_eq!(parse_action_macro(&mac_json).unwrap(), mac);
