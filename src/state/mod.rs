@@ -1065,7 +1065,11 @@ impl StudioState {
 
     pub fn import_image_as_layer_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif"])
+            .add_filter(
+                "Images",
+                &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif", "psd"],
+            )
+            .add_filter("All Files", &["*"])
             .pick_file()
         {
             self.import_image_as_layer_from_path(&path);
@@ -1087,6 +1091,11 @@ impl StudioState {
                 return false;
             }
         };
+        self.clear_interactive_sessions();
+        self.preview_adjust_params = None;
+        if self.flipbook.enabled {
+            self.flipbook.enabled = false;
+        }
         self.push_undo();
         let w = self.doc.width;
         let h = self.doc.height;
@@ -1125,12 +1134,17 @@ impl StudioState {
             id: id.clone(),
             name: name.clone(),
             kind: LayerKind::Raster,
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
             buffer: Some(fitted),
             ..Default::default()
         };
         self.doc.layers.push(node);
         self.doc.active_layer_id = Some(id);
         self.composite_dirty = true;
+        self.rebuild_composite();
+        self.composite_dirty = true; // ensure GPU texture re-uploads on next viewport pass
         self.show_toast(format!("Added image layer '{name}'"));
         true
     }
@@ -2343,5 +2357,32 @@ impl StudioState {
                 self.composite_dirty = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_image_as_layer_is_immediately_visible_even_from_flipbook_or_transform() {
+        let mut state = StudioState::new();
+        state.new_document("Test", 64, 64, ColorRgba::WHITE);
+        state.flipbook.enabled = true;
+        state.begin_transform_session();
+
+        let img = PixelBuffer::new_filled(128, 64, ColorRgba::new(220, 30, 40, 255));
+        let png = encode_png(&img).expect("encode test png");
+        let tmp = std::env::temp_dir().join("sketchforge_import_vis_test.png");
+        fs::write(&tmp, &png).expect("write temp png");
+
+        let ok = state.import_image_as_layer_from_path(&tmp);
+        let _ = fs::remove_file(&tmp);
+
+        assert!(ok);
+        assert!(!state.flipbook.enabled);
+        assert!(state.transform_tool.is_none());
+        let center = state.composite.get_pixel(32, 32);
+        assert!(center.r > 200 && center.g < 50 && center.b < 60 && center.a == 255);
     }
 }

@@ -61,6 +61,16 @@ pub fn show_top_toolbar(ctx: &egui::Context, state: &mut StudioState) {
 
                 ui.separator();
 
+                if ui
+                    .button("+ Image")
+                    .on_hover_text("Add Image as Layer (PNG/JPEG/BMP/GIF/TIFF/PSD)")
+                    .clicked()
+                {
+                    state.import_image_as_layer_dialog();
+                }
+
+                ui.separator();
+
                 // ---- Draw Styles ----
                 egui::ComboBox::from_id_salt("toolbar_draw_style")
                     .width(84.0)

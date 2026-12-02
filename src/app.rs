@@ -91,6 +91,12 @@ impl eframe::App for SketchForgeApp {
         // Modal Dialogs
         show_dialogs(ctx, &mut self.state, &mut self.dialog_ui, &mut self.plugin_ui);
 
+        // If any panel or dialog dirtied the canvas after viewport.show(), upload immediately and repaint
+        if self.state.composite_dirty {
+            self.state.ensure_composite_and_texture(ctx);
+            ctx.request_repaint();
+        }
+
         // Floating Toast Banner
         show_toast_banner(ctx, &mut self.state);
     }
