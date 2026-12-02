@@ -32,6 +32,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.import_image_as_layer_dialog();
                         ui.close_menu();
                     }
+                    if ui.button("Remove Background from Layer...").clicked() {
+                        state.active_dialog = ActiveDialog::RemoveBackground;
+                        ui.close_menu();
+                    }
                     if ui.button("Import Images as FlipBook Frames...").clicked() {
                         state.import_images_as_frames_dialog();
                         ui.close_menu();
@@ -261,6 +265,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                         state.active_dialog = ActiveDialog::ImageAdjust;
                         ui.close_menu();
                     }
+                    if ui.button("Remove Background...").clicked() {
+                        state.active_dialog = ActiveDialog::RemoveBackground;
+                        ui.close_menu();
+                    }
                     if ui.button("Invert Active Layer Colors").clicked() {
                         let p = ImageAdjustParams {
                             invert: true,
@@ -314,6 +322,10 @@ pub fn show_menu_bar(ctx: &egui::Context, state: &mut StudioState) {
                     }
                     if ui.button("Add Image as Layer...").clicked() {
                         state.import_image_as_layer_dialog();
+                        ui.close_menu();
+                    }
+                    if ui.button("Remove Background from Layer...").clicked() {
+                        state.active_dialog = ActiveDialog::RemoveBackground;
                         ui.close_menu();
                     }
                     ui.separator();

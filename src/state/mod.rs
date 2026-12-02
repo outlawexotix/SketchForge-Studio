@@ -22,7 +22,9 @@ use crate::engine::flipbook::{
     duplicate_flipbook_frame, frame_duration, reorder_flipbook_frame,
 };
 use crate::engine::guides::create_default_guide_config;
-use crate::engine::image_adjustments::apply_image_adjustments;
+use crate::engine::image_adjustments::{
+    apply_image_adjustments, remove_background, RemoveBackgroundParams,
+};
 use crate::engine::persistence::{
     clear_autosave_snapshot, default_autosave_dir, ensure_sfb_filename, export_preferences_backup,
     import_preferences_backup, load_autosave_snapshot, save_autosave_snapshot,
@@ -83,6 +85,7 @@ pub enum ActiveDialog {
     CanvasSize,
     ImageSize,
     ImageAdjust,
+    RemoveBackground,
     TextEditor,
     DiyBrush,
     AddFxLayer,
@@ -296,6 +299,7 @@ pub struct StudioState {
 
     // Interactive sessions & live adjustment preview
     pub preview_adjust_params: Option<ImageAdjustParams>,
+    pub preview_remove_bg_params: Option<RemoveBackgroundParams>,
     pub transform_tool: Option<TransformToolSession>,
     pub warp_tool: Option<WarpToolSession>,
     pub crop_tool: Option<CropToolSession>,
@@ -452,6 +456,7 @@ impl StudioState {
             extracted_colors: Vec::new(),
 
             preview_adjust_params: None,
+            preview_remove_bg_params: None,
             transform_tool: None,
             warp_tool: None,
             crop_tool: None,
@@ -2401,6 +2406,11 @@ impl StudioState {
                     .and_then(|i| self.doc.layers.get(i))
                     .and_then(|l| l.buffer.as_ref())
                     .map(|b| apply_image_adjustments(b, adj, self.selection_mask.as_ref()))
+            } else if let Some(ref rbg) = self.preview_remove_bg_params {
+                active_idx
+                    .and_then(|i| self.doc.layers.get(i))
+                    .and_then(|l| l.buffer.as_ref())
+                    .map(|b| remove_background(b, rbg))
             } else {
                 None
             };
@@ -2611,6 +2621,53 @@ impl StudioState {
             }
         }
     }
+
+    /// Applies background removal to the active raster layer (either in-place or as a new
+    /// non-destructive Cutout layer above the original).
+    pub fn apply_remove_background(
+        &mut self,
+        params: &RemoveBackgroundParams,
+        as_new_layer: bool,
+    ) -> bool {
+        let Some(idx) = self.active_layer_index() else {
+            return false;
+        };
+        let Some(src) = self
+            .doc
+            .layers
+            .get(idx)
+            .and_then(|l| l.buffer.as_ref())
+            .cloned()
+        else {
+            self.show_toast("Select a Raster / Image layer to remove background");
+            return false;
+        };
+
+        self.push_undo();
+        let cutout = remove_background(&src, params);
+        if as_new_layer {
+            let orig_name = self.doc.layers[idx].name.clone();
+            self.doc.layers[idx].visible = false;
+            let id = self.next_layer_id("cutout");
+            let node = LayerNode {
+                id: id.clone(),
+                name: format!("{orig_name} (Cutout)"),
+                kind: LayerKind::Raster,
+                buffer: Some(cutout),
+                ..Default::default()
+            };
+            self.doc.layers.insert(idx + 1, node);
+            self.doc.active_layer_id = Some(id);
+            self.show_toast("Created background-removed Cutout layer");
+        } else {
+            self.doc.layers[idx].buffer = Some(cutout);
+            self.show_toast("Removed background from active layer");
+        }
+        self.preview_remove_bg_params = None;
+        self.doc.dirty = true;
+        self.composite_dirty = true;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -2718,5 +2775,34 @@ mod tests {
         end_stroke(&mut s2);
         let dark_px = buf.get_pixel(44, 32);
         assert!(dark_px.r < 90 && dark_px.g < 90, "Darken brush should darken: {:?}", dark_px);
+    }
+
+    #[test]
+    fn layer_opacity_and_lock_alpha_composite_accurately() {
+        let mut state = StudioState::new();
+        state.new_document("OpacityTest", 8, 8, ColorRgba::WHITE);
+        state.doc.background_visible = false; // transparent canvas
+        if let Some(l) = state.doc.layers.get_mut(0) {
+            l.preserve_alpha = true; // Lock Alpha must NOT hide layer on transparent bg
+            l.opacity = 0.5;
+            if let Some(ref mut buf) = l.buffer {
+                buf.fill(ColorRgba::rgb(200, 40, 40));
+            }
+        }
+        let half = composite_document(
+            &state.doc.layers,
+            8,
+            8,
+            ColorRgba::WHITE,
+            false,
+            0,
+        );
+        let px = half.get_pixel(4, 4);
+        assert!((px.a as i32 - 128).abs() <= 2, "Expected ~50% alpha, got {:?}", px);
+        assert_eq!(px.r, 200);
+
+        state.doc.layers[0].opacity = 0.0;
+        let zero = composite_document(&state.doc.layers, 8, 8, ColorRgba::WHITE, false, 0);
+        assert_eq!(zero.get_pixel(4, 4).a, 0, "0% opacity must be invisible");
     }
 }

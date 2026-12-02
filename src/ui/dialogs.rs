@@ -4,6 +4,9 @@ use crate::engine::file_io::{
     encode_bmp, encode_jpeg, encode_png, encode_psd_layered, encode_tiff_rgba,
     serialize_project_sfb,
 };
+use crate::engine::image_adjustments::{
+    detect_border_background_colors, RemoveBackgroundParams, RemoveBgMode,
+};
 use crate::engine::updater::{
     detect_install_dir, open_url_in_browser, UpdateStatus, APP_VERSION, RELEASES_PAGE_URL,
 };
@@ -63,6 +66,9 @@ pub struct DialogState {
     // ImageAdjust
     pub adjust: ImageAdjustParams,
 
+    // RemoveBackground
+    pub remove_bg: RemoveBackgroundParams,
+
     // TextEditor
     pub text_data: TextLayerData,
 
@@ -106,6 +112,7 @@ impl Default for DialogState {
             img_aspect: 1280.0 / 720.0,
             img_filter: ResampleFilter::Bilinear,
             adjust: ImageAdjustParams::default(),
+            remove_bg: RemoveBackgroundParams::default(),
             text_data: TextLayerData {
                 text: "SketchForge Studio".to_string(),
                 font_size: 42.0,
@@ -154,6 +161,20 @@ pub fn show_dialogs(
                 state.preview_adjust_params = Some(dlg.adjust.clone());
                 state.composite_dirty = true;
             }
+            ActiveDialog::RemoveBackground => {
+                dlg.remove_bg = RemoveBackgroundParams::default();
+                if let Some(buf) = state
+                    .active_layer_index()
+                    .and_then(|i| state.doc.layers.get(i))
+                    .and_then(|l| l.buffer.as_ref())
+                {
+                    if let Some(&first) = detect_border_background_colors(buf).first() {
+                        dlg.remove_bg.key_color = first;
+                    }
+                }
+                state.preview_remove_bg_params = Some(dlg.remove_bg.clone());
+                state.composite_dirty = true;
+            }
             ActiveDialog::TextEditor => {
                 dlg.text_data.color = state.active_color;
                 dlg.text_data.x = (state.doc.width as f32 * 0.15).round();
@@ -164,8 +185,10 @@ pub fn show_dialogs(
                 dlg.fb_frames = state.flipbook.frames.len().clamp(1, MAX_FLIPBOOK_FRAMES);
             }
             ActiveDialog::None => {
-                if state.preview_adjust_params.is_some() {
+                if state.preview_adjust_params.is_some() || state.preview_remove_bg_params.is_some()
+                {
                     state.preview_adjust_params = None;
+                    state.preview_remove_bg_params = None;
                     state.composite_dirty = true;
                 }
             }
@@ -180,6 +203,7 @@ pub fn show_dialogs(
         ActiveDialog::CanvasSize => show_canvas_size_dialog(ctx, state, dlg),
         ActiveDialog::ImageSize => show_image_size_dialog(ctx, state, dlg),
         ActiveDialog::ImageAdjust => show_image_adjust_dialog(ctx, state, dlg),
+        ActiveDialog::RemoveBackground => show_remove_background_dialog(ctx, state, dlg),
         ActiveDialog::TextEditor => show_text_editor_dialog(ctx, state, dlg),
         ActiveDialog::DiyBrush => show_diy_brush_dialog(ctx, state, dlg),
         ActiveDialog::AddFxLayer => show_add_fx_layer_dialog(ctx, state, dlg),
@@ -198,8 +222,9 @@ pub fn show_dialogs(
 
 fn close_dialog(state: &mut StudioState) {
     state.active_dialog = ActiveDialog::None;
-    if state.preview_adjust_params.is_some() {
+    if state.preview_adjust_params.is_some() || state.preview_remove_bg_params.is_some() {
         state.preview_adjust_params = None;
+        state.preview_remove_bg_params = None;
         state.composite_dirty = true;
     }
 }
@@ -1453,6 +1478,170 @@ fn show_check_for_updates_dialog(ctx: &egui::Context, state: &mut StudioState) {
             });
         });
 
+    if !open {
+        close_dialog(state);
+    }
+}
+
+fn show_remove_background_dialog(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    dlg: &mut DialogState,
+) {
+    let mut open = true;
+    let mut changed = false;
+    egui::Window::new("Remove Background")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-24.0, 0.0))
+        .default_width(370.0)
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new("Live preview updates directly on the canvas.")
+                    .small()
+                    .weak(),
+            );
+            // Helpful toggle to hide solid paper background so transparency checkerboard is visible
+            let mut show_checker = !state.doc.background_visible;
+            if ui
+                .checkbox(
+                    &mut show_checker,
+                    "Hide Paper Background (Show Transparency Checkerboard)",
+                )
+                .changed()
+            {
+                state.doc.background_visible = !show_checker;
+                state.composite_dirty = true;
+            }
+            ui.separator();
+
+            egui::ComboBox::from_label("Detection Mode")
+                .selected_text(dlg.remove_bg.mode.display_name())
+                .show_ui(ui, |ui| {
+                    for m in RemoveBgMode::ALL {
+                        changed |= ui
+                            .selectable_value(&mut dlg.remove_bg.mode, m, m.display_name())
+                            .changed();
+                    }
+                });
+
+            if dlg.remove_bg.mode != RemoveBgMode::WhitePaper {
+                changed |= ui
+                    .checkbox(
+                        &mut dlg.remove_bg.auto_detect_border,
+                        "Auto-Detect Border Background Colors",
+                    )
+                    .on_hover_text(
+                        "Automatically clusters perimeter & corner pixels to handle slight backdrop gradients",
+                    )
+                    .changed();
+
+                if !dlg.remove_bg.auto_detect_border {
+                    ui.horizontal(|ui| {
+                        ui.label("Key Color:");
+                        let mut rgb = [
+                            dlg.remove_bg.key_color.r,
+                            dlg.remove_bg.key_color.g,
+                            dlg.remove_bg.key_color.b,
+                        ];
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            dlg.remove_bg.key_color = ColorRgba::rgb(rgb[0], rgb[1], rgb[2]);
+                            changed = true;
+                        }
+                        if ui.small_button("White").clicked() {
+                            dlg.remove_bg.key_color = ColorRgba::WHITE;
+                            changed = true;
+                        }
+                        if ui.small_button("Black").clicked() {
+                            dlg.remove_bg.key_color = ColorRgba::BLACK;
+                            changed = true;
+                        }
+                        if ui.small_button("Green").clicked() {
+                            dlg.remove_bg.key_color = ColorRgba::rgb(0, 220, 40);
+                            changed = true;
+                        }
+                        if ui.small_button("Top-Left").clicked() {
+                            if let Some(buf) = state
+                                .active_layer_index()
+                                .and_then(|i| state.doc.layers.get(i))
+                                .and_then(|l| l.buffer.as_ref())
+                            {
+                                dlg.remove_bg.key_color = buf.get_pixel(0, 0);
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+            }
+
+            ui.add_space(4.0);
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut dlg.remove_bg.tolerance, 1.0..=160.0)
+                        .text("Tolerance"),
+                )
+                .on_hover_text("How far from the background color to remove")
+                .changed();
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut dlg.remove_bg.softness, 0.0..=64.0)
+                        .text("Edge Softness"),
+                )
+                .on_hover_text("Smooth alpha feathering around the cutout boundary")
+                .changed();
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut dlg.remove_bg.choke, -4..=4)
+                        .text("Edge Choke (px)"),
+                )
+                .on_hover_text("Positive trims stubborn 1–2px halo fringes; negative expands")
+                .changed();
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut dlg.remove_bg.defringe, 0.0..=1.0)
+                        .text("De-Fringe"),
+                )
+                .on_hover_text("Strips background color bleed from semi-transparent edges")
+                .changed();
+
+            if changed {
+                state.preview_remove_bg_params = Some(dlg.remove_bg.clone());
+                state.composite_dirty = true;
+            }
+
+            ui.separator();
+            ui.horizontal(|ui| {
+                let apply_btn = egui::Button::new(
+                    egui::RichText::new("Apply to Layer")
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(20, 150, 165));
+                if ui.add(apply_btn).clicked() {
+                    let params = dlg.remove_bg.clone();
+                    state.apply_remove_background(&params, false);
+                    close_dialog(state);
+                }
+                if ui
+                    .button("New Cutout Layer")
+                    .on_hover_text("Keeps original layer hidden and creates a clean Cutout layer above it")
+                    .clicked()
+                {
+                    let params = dlg.remove_bg.clone();
+                    state.apply_remove_background(&params, true);
+                    close_dialog(state);
+                }
+                if ui.button("Reset").clicked() {
+                    dlg.remove_bg = RemoveBackgroundParams::default();
+                    state.preview_remove_bg_params = Some(dlg.remove_bg.clone());
+                    state.composite_dirty = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    close_dialog(state);
+                }
+            });
+        });
     if !open {
         close_dialog(state);
     }

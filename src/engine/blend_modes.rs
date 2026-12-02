@@ -274,11 +274,19 @@ pub fn composite_buffer_over(
                     dst.set_pixel(x, y, ColorRgba::new(r, g, b, dst_px.a));
                 } else {
                     let inv = 1.0 - weight;
-                    let r = (dst_px.r as f32 * inv + src_px.r as f32 * weight).round() as u8;
-                    let g = (dst_px.g as f32 * inv + src_px.g as f32 * weight).round() as u8;
-                    let b = (dst_px.b as f32 * inv + src_px.b as f32 * weight).round() as u8;
-                    let a = (dst_px.a as f32 * inv + src_px.a as f32 * weight).round() as u8;
-                    dst.set_pixel(x, y, ColorRgba::new(r, g, b, a));
+                    let da = dst_px.a as f32 / 255.0;
+                    let sa = src_px.a as f32 / 255.0;
+                    let out_a = (da * inv + sa * weight).clamp(0.0, 1.0);
+                    if out_a <= 1e-6 {
+                        dst.set_pixel(x, y, ColorRgba::TRANSPARENT);
+                    } else {
+                        let dw = da * inv;
+                        let sw = sa * weight;
+                        let r = to_u8(((dst_px.r as f32 / 255.0) * dw + (src_px.r as f32 / 255.0) * sw) / out_a);
+                        let g = to_u8(((dst_px.g as f32 / 255.0) * dw + (src_px.g as f32 / 255.0) * sw) / out_a);
+                        let b = to_u8(((dst_px.b as f32 / 255.0) * dw + (src_px.b as f32 / 255.0) * sw) / out_a);
+                        dst.set_pixel(x, y, ColorRgba::new(r, g, b, to_u8(out_a)));
+                    }
                 }
                 continue;
             }

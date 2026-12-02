@@ -261,7 +261,7 @@ fn composite_single_layer(
             &CompositeOptions {
                 mode,
                 opacity: layer.opacity,
-                preserve_alpha: layer.preserve_alpha,
+                preserve_alpha: false,
                 clipping_base: if layer.clipping_mask {
                     clipping_base
                 } else {
@@ -292,7 +292,7 @@ fn composite_single_layer(
                 &CompositeOptions {
                     mode: layer.blend_mode,
                     opacity: layer.opacity,
-                    preserve_alpha: layer.preserve_alpha,
+                    preserve_alpha: false,
                     clipping_base: if layer.clipping_mask {
                         clipping_base
                     } else {
@@ -319,7 +319,7 @@ fn composite_single_layer(
         &CompositeOptions {
             mode: layer.blend_mode,
             opacity: layer.opacity,
-            preserve_alpha: layer.preserve_alpha,
+            preserve_alpha: false,
             clipping_base: if layer.clipping_mask {
                 clipping_base
             } else {

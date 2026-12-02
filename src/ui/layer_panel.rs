@@ -106,6 +106,13 @@ pub fn show_layer_panel(
                 {
                     state.import_image_as_layer_dialog();
                 }
+                if ui
+                    .button(egui::RichText::new("✂ Remove BG").color(egui::Color32::from_rgb(130, 235, 195)))
+                    .on_hover_text("Remove Background from Active Image/Raster Layer (Live Preview)")
+                    .clicked()
+                {
+                    state.active_dialog = ActiveDialog::RemoveBackground;
+                }
             });
 
             ui.separator();
@@ -117,9 +124,10 @@ pub fn show_layer_panel(
 
                 if let Some(layer) = state.doc.layers.get_mut(active_idx) {
                     ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Blend:").small().weak());
                         let mut mode = layer.blend_mode;
                         egui::ComboBox::from_id_salt("sf_layer_blend_mode")
-                            .width(126.0)
+                            .width(178.0)
                             .selected_text(mode.display_name())
                             .show_ui(ui, |ui| {
                                 for m in ALL_BLEND_MODES {
@@ -128,14 +136,34 @@ pub fn show_layer_panel(
                                     }
                                 }
                             });
+                    });
 
-                        let mut pct = (layer.opacity * 100.0).round();
-                        if ui
-                            .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%"))
-                            .changed()
-                        {
-                            layer.opacity = (pct / 100.0).clamp(0.0, 1.0);
+                    // Dedicated full-width Opacity slider bound directly to layer.opacity (no rounding fight)
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Opacity:").small().weak());
+                        let slider = egui::Slider::new(&mut layer.opacity, 0.0..=1.0)
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                            .custom_parser(|s| {
+                                s.trim()
+                                    .trim_end_matches('%')
+                                    .trim()
+                                    .parse::<f64>()
+                                    .ok()
+                                    .map(|p| (p / 100.0).clamp(0.0, 1.0))
+                            });
+                        if ui.add(slider).changed() {
+                            layer.opacity = layer.opacity.clamp(0.0, 1.0);
                             dirty_composite = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 2.0);
+                        for (lbl, val) in [("0%", 0.0_f32), ("25%", 0.25), ("50%", 0.5), ("75%", 0.75), ("100%", 1.0)] {
+                            let is_near = (layer.opacity - val).abs() < 0.015;
+                            if ui.selectable_label(is_near, egui::RichText::new(lbl).small()).clicked() {
+                                layer.opacity = val;
+                                dirty_composite = true;
+                            }
                         }
                     });
 

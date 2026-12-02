@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="https://github.com/outlawexotix/SketchForge-Studio/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v1.1.0-2dd4bf?style=for-the-badge&logo=github" alt="Latest Release" />
+    <img src="https://img.shields.io/badge/Release-v1.2.0-2dd4bf?style=for-the-badge&logo=github" alt="Latest Release" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%20x64%20Native-0891b2?style=for-the-badge&logo=windows" alt="Windows x64 Native" />
   <img src="https://img.shields.io/badge/Built%20With-Rust%20%2B%20egui-f97316?style=for-the-badge&logo=rust" alt="Rust + egui" />
-  <img src="https://img.shields.io/badge/Tests-89%2F89%20Passing-22c55e?style=for-the-badge" alt="89/89 Unit Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-92%2F92%20Passing-22c55e?style=for-the-badge" alt="92/92 Unit Tests Passing" />
   <img src="https://img.shields.io/badge/MCP-23%20Native%20Tools-6366f1?style=for-the-badge" alt="23 MCP Tools" />
   <img src="https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge" alt="MIT License" />
 </p>
@@ -26,9 +26,9 @@ It combines a full procedural brush & compositing engine with **native Win32 Win
 ### Option 1: Windows Installer (Recommended)
 Download the latest self-contained Windows Setup Wizard from the **[GitHub Releases page](https://github.com/outlawexotix/SketchForge-Studio/releases/latest)**:
 
-- **[Download `SketchForgeStudio-1.1.0-Setup.exe`](https://github.com/outlawexotix/SketchForge-Studio/releases/download/v1.1.0/SketchForgeStudio-1.1.0-Setup.exe)** (~13.5 MB)
+- **[Download `SketchForgeStudio-1.2.0-Setup.exe`](https://github.com/outlawexotix/SketchForge-Studio/releases/download/v1.2.0/SketchForgeStudio-1.2.0-Setup.exe)** (~14.5 MB)
 
-1. Run `SketchForgeStudio-1.1.0-Setup.exe` (no administrator/UAC elevation required — installs per-user to `%LOCALAPPDATA%\Programs\SketchForge Studio` by default, or choose any custom folder).
+1. Run `SketchForgeStudio-1.2.0-Setup.exe` (no administrator/UAC elevation required — installs per-user to `%LOCALAPPDATA%\Programs\SketchForge Studio` by default, or choose any custom folder).
 2. Choose your options:
    - Desktop & Start Menu shortcuts (with branded icon)
    - 3 bundled plugins (*Comic Panels*, *Neon Outline + Glow*, *Vintage Vignette*)
@@ -40,10 +40,10 @@ Download the latest self-contained Windows Setup Wizard from the **[GitHub Relea
 **Silent / Unattended CLI install & uninstall:**
 ```powershell
 # Silent install to default directory
-.\SketchForgeStudio-1.1.0-Setup.exe --silent
+.\SketchForgeStudio-1.2.0-Setup.exe --silent
 
 # Silent install to custom directory
-.\SketchForgeStudio-1.1.0-Setup.exe --silent --dir "D:\Apps\SketchForge Studio"
+.\SketchForgeStudio-1.2.0-Setup.exe --silent --dir "D:\Apps\SketchForge Studio"
 
 # Uninstall cleanly
 "$env:LOCALAPPDATA\Programs\SketchForge Studio\Uninstall.exe" --uninstall "$env:LOCALAPPDATA\Programs\SketchForge Studio"
