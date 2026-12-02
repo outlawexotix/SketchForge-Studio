@@ -1,8 +1,15 @@
 pub mod blend_modes;
 pub mod brush_engine;
 pub mod brush_presets;
+pub mod color_engine;
+pub mod compositor;
+pub mod file_io;
 pub mod fill_engine;
+pub mod flipbook;
+pub mod fx_layers;
 pub mod guides;
+pub mod image_adjustments;
+pub mod persistence;
 pub mod pixel_buffer;
 pub mod selection_warp;
 pub mod textures;

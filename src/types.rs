@@ -345,6 +345,213 @@ pub enum LayerKind {
     Group,
     Text,
     Background,
+    Effect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum FxKind {
+    #[default]
+    ExtractOutline,
+    Glow,
+    Particles,
+    DropShadow,
+    ChromaticAberration,
+    Halftone,
+    Blur,
+    Pixelate,
+    Emboss,
+}
+
+pub const ALL_FX_KINDS: [FxKind; 9] = [
+    FxKind::ExtractOutline,
+    FxKind::Glow,
+    FxKind::Particles,
+    FxKind::DropShadow,
+    FxKind::ChromaticAberration,
+    FxKind::Halftone,
+    FxKind::Blur,
+    FxKind::Pixelate,
+    FxKind::Emboss,
+];
+
+impl FxKind {
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            FxKind::ExtractOutline => "Extract Outline",
+            FxKind::Glow => "Glow / Bloom",
+            FxKind::Particles => "Particles",
+            FxKind::DropShadow => "Drop Shadow",
+            FxKind::ChromaticAberration => "Chromatic Aberration",
+            FxKind::Halftone => "Halftone",
+            FxKind::Blur => "Blur",
+            FxKind::Pixelate => "Pixelate",
+            FxKind::Emboss => "Emboss",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ParticlePreset {
+    #[default]
+    Sparks,
+    Embers,
+    Snowflakes,
+    Starlight,
+    Rain,
+    DustMotes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum HalftonePattern {
+    #[default]
+    Dot,
+    Line,
+    Cross,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BlurMode {
+    #[default]
+    Gaussian,
+    Motion,
+    Radial,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FxLayerData {
+    ExtractOutline {
+        threshold: f32,
+        thickness: f32,
+        color: ColorRgba,
+        overlay_original: bool,
+    },
+    Glow {
+        radius: f32,
+        intensity: f32,
+        threshold: f32,
+        color_tint: Option<ColorRgba>,
+        inner: bool,
+    },
+    Particles {
+        preset: ParticlePreset,
+        count: u32,
+        size: f32,
+        angle_deg: f32,
+        speed: f32,
+        color: ColorRgba,
+        seed: u64,
+    },
+    DropShadow {
+        offset_x: f32,
+        offset_y: f32,
+        blur_radius: f32,
+        color: ColorRgba,
+        opacity: f32,
+    },
+    ChromaticAberration {
+        shift_x: f32,
+        shift_y: f32,
+        glitch_scanlines: f32,
+        seed: u64,
+    },
+    Halftone {
+        cell_size: f32,
+        angle_deg: f32,
+        ink_color: ColorRgba,
+        pattern: HalftonePattern,
+    },
+    Blur {
+        radius: f32,
+        angle_deg: f32,
+        mode: BlurMode,
+    },
+    Pixelate {
+        block_size: u32,
+    },
+    Emboss {
+        angle_deg: f32,
+        strength: f32,
+        height: f32,
+    },
+}
+
+impl Default for FxLayerData {
+    fn default() -> Self {
+        Self::default_for(FxKind::Glow)
+    }
+}
+
+impl FxLayerData {
+    pub fn kind(&self) -> FxKind {
+        match self {
+            FxLayerData::ExtractOutline { .. } => FxKind::ExtractOutline,
+            FxLayerData::Glow { .. } => FxKind::Glow,
+            FxLayerData::Particles { .. } => FxKind::Particles,
+            FxLayerData::DropShadow { .. } => FxKind::DropShadow,
+            FxLayerData::ChromaticAberration { .. } => FxKind::ChromaticAberration,
+            FxLayerData::Halftone { .. } => FxKind::Halftone,
+            FxLayerData::Blur { .. } => FxKind::Blur,
+            FxLayerData::Pixelate { .. } => FxKind::Pixelate,
+            FxLayerData::Emboss { .. } => FxKind::Emboss,
+        }
+    }
+
+    pub fn default_for(kind: FxKind) -> Self {
+        match kind {
+            FxKind::ExtractOutline => FxLayerData::ExtractOutline {
+                threshold: 0.2,
+                thickness: 1.5,
+                color: ColorRgba::BLACK,
+                overlay_original: false,
+            },
+            FxKind::Glow => FxLayerData::Glow {
+                radius: 8.0,
+                intensity: 1.2,
+                threshold: 0.4,
+                color_tint: None,
+                inner: false,
+            },
+            FxKind::Particles => FxLayerData::Particles {
+                preset: ParticlePreset::Sparks,
+                count: 60,
+                size: 3.0,
+                angle_deg: -60.0,
+                speed: 4.0,
+                color: ColorRgba::rgb(255, 220, 110),
+                seed: 42,
+            },
+            FxKind::DropShadow => FxLayerData::DropShadow {
+                offset_x: 6.0,
+                offset_y: 8.0,
+                blur_radius: 6.0,
+                color: ColorRgba::BLACK,
+                opacity: 0.55,
+            },
+            FxKind::ChromaticAberration => FxLayerData::ChromaticAberration {
+                shift_x: 4.0,
+                shift_y: 0.0,
+                glitch_scanlines: 0.0,
+                seed: 1337,
+            },
+            FxKind::Halftone => FxLayerData::Halftone {
+                cell_size: 6.0,
+                angle_deg: 45.0,
+                ink_color: ColorRgba::BLACK,
+                pattern: HalftonePattern::Dot,
+            },
+            FxKind::Blur => FxLayerData::Blur {
+                radius: 4.0,
+                angle_deg: 0.0,
+                mode: BlurMode::Gaussian,
+            },
+            FxKind::Pixelate => FxLayerData::Pixelate { block_size: 8 },
+            FxKind::Emboss => FxLayerData::Emboss {
+                angle_deg: 135.0,
+                strength: 1.5,
+                height: 1.0,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -425,6 +632,8 @@ pub struct LayerNode {
     pub buffer: Option<PixelBuffer>,
     pub mask: Option<PixelBuffer>,
     pub text_data: Option<TextLayerData>,
+    #[serde(default)]
+    pub fx_data: Option<FxLayerData>,
     pub children: Vec<LayerNode>,
     pub expanded: bool,
 }
@@ -446,6 +655,7 @@ impl Default for LayerNode {
             buffer: None,
             mask: None,
             text_data: None,
+            fx_data: None,
             children: Vec::new(),
             expanded: true,
         }
@@ -739,6 +949,8 @@ pub struct ImageAdjustParams {
     pub blue_balance: f32,
     pub invert: bool,
     pub grayscale: bool,
+    #[serde(default)]
+    pub colorize: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
